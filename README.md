@@ -123,6 +123,16 @@ node test/client.smoke.mjs    # 客户端：jsdom 里挂面板，点五个页签
 
 `host.test.mjs` 不需要 DSH 运行时：它把 `index.js` 当普通 ESM 加载，用假的 `ctx` 抓住 `webServer.register` 的 handler，再按面板的真实请求顺序打一遍。`client.smoke.mjs` 用假的 `window.__ModuleLoader__` 拿到模块导出，再把面板挂到 jsdom 上（需要 react / react-dom / jsdom）。
 
+## 显示名与图标
+
+插件清单里显示的名字不来自 `package.json` 的 `name`，而是 `locale/*.json` 里的 `meta.title`：
+
+```json
+{ "meta": { "title": "读书笔记", "description": "……" } }
+```
+
+中英文各一份（`locale/zh.json`、`locale/en.json`），并通过 `exports["./locale/*.json"]` 暴露；缺了这两样，插件清单会退回显示包名（`dsh-reading-notes`）。图标同理走 `exports["./icon"]` → `icon.svg`。
+
 ## 已知边界
 
 - 数据是「每个工作目录一份」，跨工作区不共享；面板按「上次保存过的目录 → 进程 cwd」定位，换目录后第一次保存会把新目录记下来。

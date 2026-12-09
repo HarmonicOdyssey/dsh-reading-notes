@@ -1,4 +1,6 @@
 {
-  "name": "Reading Notes",
-  "description": "Two-way index of source fragments and core concepts; topics and books are many-to-many."
+  "meta": {
+    "title": "Reading notes",
+    "description": "Files book fragments under topics: topics ↔ books are many-to-many, books ↔ fragments one-to-many, and any concept lists every fragment that mentions it. Entered straight from the sidebar."
+  }
 }
