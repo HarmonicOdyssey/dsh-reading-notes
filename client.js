@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
 
     const API = '/dsh-reading-notes/api';
     const DATA = '/dsh-reading-notes/state.json';
+    const UPDATE = '/dsh-reading-notes/update.json';
 
     /* ------------------------------------------------------------ 数据小工具 */
 
@@ -91,25 +92,16 @@ window.__ModuleLoader__.load({
 
     function removeTopic(db, topicId) {
       db.topics = db.topics.filter((t) => t.id !== topicId);
-      for (const b of db.books) for (const p of b.parts) p.topicIds = (p.topicIds || []).filter((x) => x !== topicId);
-    }
-
-    function removePart(db, bookId, partId) {
-      const book = byId(db.books, bookId);
-      if (!book) return;
-      book.parts = (book.parts || []).filter((p) => p.id !== partId);
-      syncTopicBooks(db);
+      for (const b of db.books) b.topicIds = (b.topicIds || []).filter((x) => x !== topicId);
     }
 
     /** 主题 <-> 书籍 两个方向保持一致。 */
     function syncTopicBooks(db) {
       for (const t of db.topics) t.bookIds = [];
       for (const b of db.books) {
-        for (const p of b.parts || []) {
-          for (const tid of p.topicIds || []) {
-            const t = byId(db.topics, tid);
-            if (t && !t.bookIds.includes(b.id)) t.bookIds.push(b.id);
-          }
+        for (const tid of b.topicIds || []) {
+          const t = byId(db.topics, tid);
+          if (t && !t.bookIds.includes(b.id)) t.bookIds.push(b.id);
         }
       }
     }
@@ -122,37 +114,38 @@ window.__ModuleLoader__.load({
       return out;
     }
 
-    /** 脑图：书 -> 部 -> 主题 -> 概念（概念再挂它自己的下位概念）。 */
+    /** 脑图：书 -> 主题 -> 概念（概念再挂它自己的下位概念）。 */
     function buildTree(db, bookId) {
       const book = byId(db.books, bookId) || db.books[0];
       if (!book) return null;
-      const parts = (book.parts && book.parts.length > 0 ? book.parts : [{ id: 'all', title: '全书', topicIds: db.topics.map((t) => t.id) }]);
       return {
         id: `book:${book.id}`,
         label: book.name,
         note: book.author || '',
-        children: parts.map((part) => ({
-          id: `part:${part.id}`,
-          label: part.title || '未分部',
-          note: '',
-          children: (part.topicIds || [])
-            .map((tid) => byId(db.topics, tid))
-            .filter(Boolean)
-            .map((topic) => ({
-              id: `topic:${topic.id}`,
-              label: topic.name,
-              note: topic.note || '',
-              children: (topic.conceptIds || [])
-                .map((cid) => conceptById(db, cid))
-                .filter(Boolean)
-                .map((concept) => ({
-                  id: `concept:${concept.id}`,
-                  label: concept.name,
-                  note: `${countFragments(db, concept.id)} 段`,
-                  children: [],
-                })),
-            })),
-        })),
+        children: (book.topicIds && book.topicIds.length > 0 ? book.topicIds : db.topics.map((t) => t.id))
+          .map((tid) => byId(db.topics, tid))
+          .filter(Boolean)
+          .map((topic) => ({
+            id: `topic:${topic.id}`,
+            label: topic.name,
+            note: topic.note || '',
+            children: (topic.conceptIds || [])
+              .map((cid) => conceptById(db, cid))
+              .filter(Boolean)
+              .map((concept) => ({
+                id: `concept:${concept.id}`,
+                label: concept.name,
+                note: `${countFragments(db, concept.id)} 段`,
+                children: db.concepts
+                  .filter((c) => (c.parentIds || []).includes(concept.id))
+                  .map((child) => ({
+                    id: `concept:${child.id}`,
+                    label: child.name,
+                    note: `${countFragments(db, child.id)} 段`,
+                    children: [],
+                  })),
+              })),
+          })),
       };
     }
 
@@ -181,6 +174,15 @@ window.__ModuleLoader__.load({
       const json = await res.json().catch(() => ({}));
       if (!json.ok) throw new Error(json.error || `保存失败（HTTP ${res.status}）`);
       return json;
+    }
+
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        return false;
+      }
     }
 
     /* ------------------------------------------------------------ 样式 */
@@ -274,8 +276,9 @@ button.psyn-danger{color:#a1332b}
       const [editingFragment, setEditingFragment] = useState(null);
       const [bookDraft, setBookDraft] = useState({ name: '', author: '' });
       const [topicDraft, setTopicDraft] = useState({ name: '' });
-      const [partDraft, setPartDraft] = useState('');
       const [bookNameEdit, setBookNameEdit] = useState({});
+      const [updateInfo, setUpdateInfo] = useState(null);
+      const [updateBusy, setUpdateBusy] = useState(false);
       const [topicNameEdit, setTopicNameEdit] = useState({});
       const [conceptEdit, setConceptEdit] = useState({ name: '', aliases: '', parents: '' });
       const [collapsed, setCollapsed] = useState({});
@@ -375,7 +378,7 @@ button.psyn-danger{color:#a1332b}
         return h(
           'div',
           { className: 'psyn-card' },
-          h('h4', null, '整体知识脉络：书 → 部 → 主题 → 概念（点子节点可跳到对应页面）'),
+          h('h4', null, '整体知识脉络：书 → 主题 → 概念（点子节点可跳到对应页面）'),
           h(
             'div',
             { className: 'psyn-map' },
@@ -783,7 +786,7 @@ button.psyn-danger{color:#a1332b}
                         id,
                         name,
                         author: bookDraft.author.trim(),
-                        parts: [{ id: uid('pt'), title: '未分部', topicIds: [] }],
+                        topicIds: [],
                       });
                     });
                     setSelBook(id);
@@ -865,8 +868,7 @@ button.psyn-danger{color:#a1332b}
                       { className: 'psyn-row', style: { marginTop: 4 } },
                       allTopics.length === 0 ? h('span', { className: 'psyn-hint' }, '还没建主题，去「主题」页新建。') : null,
                       allTopics.map((t) => {
-                        const targetPart = (book.parts && book.parts[0]) || null;
-                        const on = !!(targetPart && (targetPart.topicIds || []).includes(t.id)) || (book.parts || []).some((p) => (p.topicIds || []).includes(t.id));
+                        const on = (book.topicIds || []).includes(t.id);
                         return h(Chip, {
                           key: t.id,
                           label: t.name,
@@ -875,9 +877,7 @@ button.psyn-danger{color:#a1332b}
                             mutate((next) => {
                               const b = next.books.find((x) => x.id === book.id);
                               if (!b) throw new Error('书已不存在');
-                              const first = b.parts[0] || { id: uid('pt'), title: '未分部', topicIds: [] };
-                              if (b.parts.length === 0) b.parts.push(first);
-                              first.topicIds = toggle(first.topicIds, t.id);
+                              b.topicIds = toggle(b.topicIds, t.id);
                               syncTopicBooks(next);
                             }),
                         });
@@ -899,78 +899,6 @@ button.psyn-danger{color:#a1332b}
                       }, '删除这本书'),
                     ),
                   ),
-                  h(
-                    'div',
-                    { className: 'psyn-card' },
-                    h('h4', null, '部（主题挂在这里；一节里可以有多个主题）'),
-                    h(
-                      'div',
-                      { className: 'psyn-row', style: { marginBottom: 8 } },
-                      h('input', { className: 'psyn-in', style: { flex: 1 }, placeholder: '新增一部，如「第三部分 社会关系」', value: partDraft, onChange: (e) => setPartDraft(e.target.value) }),
-                      h('button', {
-                        className: 'psyn-b',
-                        onClick: () => {
-                          const title = partDraft.trim();
-                          if (!title) return;
-                          mutate((next) => {
-                            const b = next.books.find((x) => x.id === book.id);
-                            if (!b) throw new Error('书已不存在');
-                            b.parts.push({ id: uid('pt'), title, topicIds: [] });
-                          });
-                          setPartDraft('');
-                        },
-                      }, '新增一部'),
-                    ),
-                    (book.parts || []).map((part) =>
-                      h(
-                        'div',
-                        { key: part.id, style: { borderTop: '1px solid var(--p-line)', paddingTop: 10, marginTop: 10 } },
-                        h(
-                          'div',
-                          { className: 'psyn-row' },
-                          h('input', {
-                            className: 'psyn-in',
-                            style: { flex: 1 },
-                            value: part.title || '',
-                            onChange: (e) => {
-                              const title = e.target.value;
-                              mutate((next) => {
-                                const b = next.books.find((x) => x.id === book.id);
-                                const p = b && b.parts.find((x) => x.id === part.id);
-                                if (p) p.title = title;
-                              });
-                            },
-                          }),
-                          h('button', {
-                            className: 'psyn-b psyn-danger',
-                            onClick: () => {
-                              if (!window.confirm(`删除「${part.title}」？里面的主题会从这本书上摘掉。`)) return;
-                              mutate((next) => removePart(next, book.id, part.id));
-                            },
-                          }, '删除这一部'),
-                        ),
-                        h(
-                          'div',
-                          { className: 'psyn-row', style: { marginTop: 6 } },
-                          allTopics.map((t) =>
-                            h(Chip, {
-                              key: t.id,
-                              label: t.name,
-                              on: (part.topicIds || []).includes(t.id),
-                              onClick: () =>
-                                mutate((next) => {
-                                  const b = next.books.find((x) => x.id === book.id);
-                                  const p = b && b.parts.find((x) => x.id === part.id);
-                                  if (!p) throw new Error('部已不存在');
-                                  p.topicIds = toggle(p.topicIds, t.id);
-                                  syncTopicBooks(next);
-                                }),
-                            }),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
                 ),
               ),
         );
@@ -990,18 +918,10 @@ button.psyn-danger{color:#a1332b}
               mutate((next) => {
                 const t = next.topics.find((x) => x.id === topic.id);
                 if (!t) throw new Error('主题已不存在');
-                const on = (t.bookIds || []).includes(b.id);
                 t.bookIds = toggle(t.bookIds, b.id);
                 const book = next.books.find((x) => x.id === b.id);
                 if (!book) return;
-                if (book.parts.length === 0) book.parts.push({ id: uid('pt'), title: '未分部', topicIds: [] });
-                if (!on) {
-                  if (!book.parts.some((p) => (p.topicIds || []).includes(t.id))) {
-                    book.parts[0].topicIds = (book.parts[0].topicIds || []).concat(t.id);
-                  }
-                } else {
-                  for (const p of book.parts) p.topicIds = (p.topicIds || []).filter((x) => x !== t.id);
-                }
+                book.topicIds = toggle(book.topicIds || [], t.id);
               }),
           }),
         );
@@ -1181,6 +1101,56 @@ button.psyn-danger{color:#a1332b}
           h('span', { className: 'psyn-spacer' }),
           flash ? h('span', { className: 'psyn-ok' }, flash) : null,
           busy ? h('span', { className: 'psyn-hint' }, '保存中…') : null,
+          h(
+            'button',
+            {
+              className: 'psyn-b',
+              disabled: updateBusy,
+              title: '问一次 GitHub：main 的最新提交与版本',
+              onClick: async () => {
+                setUpdateBusy(true);
+                try {
+                  const res = await fetch(UPDATE, { headers: { accept: 'application/json' }, cache: 'no-store' });
+                  const json = await res.json().catch(() => ({}));
+                  setUpdateInfo(json);
+                  if (!json.ok) setError(`检查更新失败：${json.error || res.status}`);
+                } catch (error) {
+                  setError(`检查更新失败：${error instanceof Error ? error.message : error}`);
+                } finally {
+                  setUpdateBusy(false);
+                }
+              },
+            },
+            updateBusy ? '检查中…' : '检查更新',
+          ),
+          updateInfo && updateInfo.ok
+            ? h(
+                'span',
+                {
+                  className: 'psyn-hint',
+                  style: { display: 'inline-flex', alignItems: 'center', gap: 6 },
+                  title: updateInfo.hasUpdate
+                    ? `远端 ${updateInfo.latest}｜${updateInfo.sha} ${updateInfo.message}`
+                    : `远端 main ${updateInfo.sha}（${String(updateInfo.date).slice(0, 10)}）`,
+                },
+                updateInfo.hasUpdate ? `有新版 v${updateInfo.latest}` : `已是最新 v${updateInfo.current}`,
+                updateInfo.hasUpdate
+                  ? h(
+                      'button',
+                      {
+                        className: 'psyn-b',
+                        onClick: async () => {
+                          const ok = await copyText(
+                            'D:\\dsh\\resources\\runtime\\cli\\bin\\dsh.cmd plugin --profile desktop update dsh-reading-notes',
+                          );
+                          setFlash(ok ? '升级命令已复制，跑完重启应用' : '复制失败，请手动输入 dsh plugin --profile desktop update dsh-reading-notes');
+                        },
+                      },
+                      '复制升级命令',
+                    )
+                  : null,
+              )
+            : null,
           h('button', { className: 'psyn-b', onClick: refresh, disabled: busy }, '刷新'),
           db.books.length === 0
             ? h('button', {

@@ -8,13 +8,13 @@
  * Everything else (mind map, concept index) is derived in the client from the
  * four flat arrays below, so the file stays readable and diff-friendly:
  *
- *   books     [{ id, name, author, parts: [{ id, title, topicIds: [] }] }]
+ *   books     [{ id, name, author, topicIds: [] }]
  *   topics    [{ id, name, note, bookIds: [], conceptIds: [] }]
  *   concepts  [{ id, name, aliases: [], parentIds: [] }]
  *   fragments [{ id, bookId, bookName, chapter, note, text, conceptIds: [], addedAt }]
  *
  * Relations the panel exposes:
- *   topic  <-> book   N:N   (books[].parts[].topicIds / topics[].bookIds, kept in sync)
+ *   topic  <-> book   N:N   (books[].topicIds / topics[].bookIds, kept in sync)
  *   book   ->  fragment 1:N (fragments[].bookId)
  *   fragment <-> concept N:N (fragments[].conceptIds)
  */
@@ -41,6 +41,7 @@ const FILE_NAME = '读书笔记.json';
 const STATE_FILE = process.env.DSH_READING_NOTES_STATE || path.join(os.tmpdir(), 'dsh-reading-notes-cwd.json');
 const API_ROUTE = '/dsh-reading-notes/api';
 const DATA_ROUTE = '/dsh-reading-notes/state.json';
+const UPDATE_ROUTE = '/dsh-reading-notes/update.json';
 const MAX_BODY = 8 * 1024 * 1024;
 
 /* ------------------------------------------------------------------ 工具 */
@@ -106,10 +107,7 @@ function sampleDb() {
         id: 'bk-social',
         name: '社会心理学（第11版）',
         author: 'Myers',
-        parts: [
-          { id: 'pt-1', title: '第一部分 社会思维', topicIds: ['tp-attribution'] },
-          { id: 'pt-2', title: '第二部分 社会影响', topicIds: ['tp-attitude'] },
-        ],
+        topicIds: ['tp-attribution', 'tp-attitude'],
       },
     ],
     topics: [
@@ -225,16 +223,15 @@ function normalizeDb(input) {
     const id = text(b.id, 80) || uid('bk');
     if (bookIds.has(id)) continue;
     bookIds.add(id);
-    const parts = [];
-    for (const p of list(b.parts)) {
-      if (!p || typeof p !== 'object') continue;
-      parts.push({
-        id: text(p.id, 80) || uid('pt'),
-        title: text(p.title, 120),
-        topicIds: unique(list(p.topicIds ?? p.topics)),
-      });
-    }
-    db.books.push({ id, name, author: text(b.author, 80), parts });
+    // 旧文件的 parts 层直接摊平：取每一部里挂过的主题并集。
+    const carried = [];
+    for (const p of list(b.parts)) for (const tid of list(p?.topicIds ?? p?.topics)) carried.push(tid);
+    db.books.push({
+      id,
+      name,
+      author: text(b.author, 80),
+      topicIds: unique([...list(b.topicIds ?? b.topicsRange), ...carried]),
+    });
   }
 
   const topicIds = new Set();
@@ -278,25 +275,19 @@ function normalizeDb(input) {
     });
   }
 
-  // 两边保持镜像：主题挂到书籍的某个「部」上 ⇄ 书籍出现在主题的 bookIds 里。
+  // 两边保持镜像：书挂上主题 ⇄ 主题的 bookIds 里出现这本书。
   const bookById = new Map(db.books.map((b) => [b.id, b]));
   for (const book of db.books) {
-    for (const part of book.parts) {
-      part.topicIds = part.topicIds.filter((x) => topicIds.has(x));
-      for (const tid of part.topicIds) {
-        const topic = db.topics.find((t) => t.id === tid);
-        if (topic && !topic.bookIds.includes(book.id)) topic.bookIds.push(book.id);
-      }
+    book.topicIds = unique(book.topicIds.filter((x) => topicIds.has(x)));
+    for (const tid of book.topicIds) {
+      const topic = db.topics.find((t) => t.id === tid);
+      if (topic && !topic.bookIds.includes(book.id)) topic.bookIds.push(book.id);
     }
   }
   for (const topic of db.topics) {
     for (const bid of topic.bookIds) {
       const book = bookById.get(bid);
-      if (!book) continue;
-      if (!book.parts.some((p) => p.topicIds.includes(topic.id))) {
-        if (book.parts.length === 0) book.parts.push({ id: uid('pt'), title: '未分部', topicIds: [] });
-        book.parts[0].topicIds.push(topic.id);
-      }
+      if (book && !book.topicIds.includes(topic.id)) book.topicIds.push(topic.id);
     }
     topic.bookIds = topic.bookIds.filter((x) => bookById.has(x));
   }
@@ -324,6 +315,85 @@ function writeDb(cwd, db) {
   fs.renameSync(tmp, file);
   rememberCwd(cwd);
   return file;
+}
+
+/* ------------------------------------------------------------------ 版本/更新 */
+
+const REPO = 'HarmonicOdyssey/dsh-reading-notes';
+const UPDATE_TTL = 10 * 60 * 1000;
+
+function ownVersion() {
+  try {
+    const file = new URL('./package.json', import.meta.url);
+    return String(JSON.parse(fs.readFileSync(file, 'utf8')).version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function versionParts(v) {
+  return String(v).replace(/^v/, '').split('.').map((x) => Number.parseInt(x, 10) || 0);
+}
+
+function versionNewer(latest, current) {
+  const a = versionParts(latest);
+  const b = versionParts(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+let updateCache = { at: 0, payload: null };
+
+/**
+ * 只读检查：问 GitHub 要 main 的最新提交 + package.json 版本。
+ * 不做任何升级动作——升级要重载 bundle，必须由用户自己决定。
+ */
+async function checkUpdate() {
+  const now = Date.now();
+  if (updateCache.payload && now - updateCache.at < UPDATE_TTL) return updateCache.payload;
+
+  const current = ownVersion();
+  const headers = { 'user-agent': 'dsh-reading-notes-update-check', accept: 'application/vnd.github+json' };
+  const payload = {
+    ok: true,
+    repo: REPO,
+    current,
+    latest: '',
+    sha: '',
+    date: '',
+    message: '',
+    hasUpdate: false,
+    checkedAt: nowIso(),
+  };
+
+  try {
+    const timeout = () => AbortSignal.timeout(8000);
+    const [commitRes, pkgRes] = await Promise.all([
+      fetch(`https://api.github.com/repos/${REPO}/commits/main`, { headers, signal: timeout() }),
+      fetch(`https://raw.githubusercontent.com/${REPO}/main/package.json`, {
+        headers: { 'user-agent': headers['user-agent'] },
+        signal: timeout(),
+      }),
+    ]);
+    if (!commitRes.ok) throw new Error(`GitHub 返回 ${commitRes.status}`);
+    const commit = await commitRes.json();
+    payload.sha = String(commit?.sha ?? '').slice(0, 7);
+    payload.date = String(commit?.commit?.committer?.date ?? '');
+    payload.message = String(commit?.commit?.message ?? '').split('\n')[0].slice(0, 120);
+    if (pkgRes.ok) {
+      const pkg = await pkgRes.json().catch(() => null);
+      if (pkg?.version) payload.latest = String(pkg.version);
+    }
+    payload.hasUpdate = Boolean(payload.latest) && versionNewer(payload.latest, current);
+    updateCache = { at: now, payload };
+    return payload;
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error), current, checkedAt: nowIso() };
+  }
 }
 
 /* ------------------------------------------------------------------ HTTP */
@@ -454,10 +524,22 @@ export function apply(ctx) {
     child.effect(() => {
       const disposeData = child.webServer.register({ kind: 'exact', path: DATA_ROUTE, handler: handleData });
       const disposeApi = child.webServer.register({ kind: 'exact', path: API_ROUTE, handler: handleApi });
+      const disposeUpdate = child.webServer.register({
+        kind: 'exact',
+        path: UPDATE_ROUTE,
+        handler: async (req, res) => {
+          try {
+            sendJson(res, 200, await checkUpdate());
+          } catch (error) {
+            sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+          }
+        },
+      });
       bootMark('routes-registered');
       return () => {
         disposeData();
         disposeApi();
+        disposeUpdate();
       };
     });
   });

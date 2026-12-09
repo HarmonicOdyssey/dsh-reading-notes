@@ -133,7 +133,7 @@ console.log('sample:', json.db.books.length, '书', json.db.topics.length, '主�
 
 /* 面板的典型一次「新建书 + 贴一段 + 勾概念」：整库提交。 */
 const db = JSON.parse(JSON.stringify(json.db));
-db.books.push({ id: 'bk-2', name: '思考，快与慢', author: 'Kahneman', parts: [{ id: 'pt-3', title: '第一部分 两个系统', topicIds: ['tp-judge'] }] });
+db.books.push({ id: 'bk-2', name: '思考，快与慢', author: 'Kahneman', topicIds: ['tp-judge'] });
 db.topics.push({ id: 'tp-judge', name: '判断与决策', note: '', bookIds: ['bk-2'], conceptIds: ['c-system1'] });
 db.concepts.push({ id: 'c-system1', name: '系统1', aliases: ['快思考'], parentIds: [] });
 db.fragments.push({
@@ -164,24 +164,24 @@ console.log('on disk:', onDisk.books.length, '书', onDisk.fragments.length, '�
 /* 悬空引用：片段指向不存在的书 / 概念，落盘前要被丢掉。 */
 const dirty = JSON.parse(JSON.stringify(onDisk));
 dirty.fragments.push({ id: 'fg-x', bookId: 'nope', text: '引用不存在的书', conceptIds: ['nope'] });
-dirty.books.push({ id: 'bk-3', name: '空书', author: '', parts: [{ id: 'p', title: '部', topicIds: ['nope'] }] });
+dirty.books.push({ id: 'bk-3', name: '空书', author: '', topicIds: ['nope'] });
 res = await post({ op: 'save', db: dirty });
 json = res.json();
 const saved = json.db.fragments.find((f) => f.id === 'fg-x');
 assert.equal(saved.bookId, '', '悬空 bookId 应当被清掉');
 assert.deepEqual(saved.conceptIds, [], '悬空 conceptId 应当被清掉');
-assert.deepEqual(json.db.books.find((b) => b.id === 'bk-3').parts[0].topicIds, [], '悬空 topicId 应当被清掉');
+assert.deepEqual(json.db.books.find((b) => b.id === 'bk-3').topicIds, [], '悬空 topicId 应当被清掉');
 console.log('dangling refs dropped: ok');
 
 /* 主题 <-> 书籍 双向补全：只给主题挂书，书本那边也要出现这个主题。 */
 const head = JSON.parse(fs.readFileSync(json.file, 'utf8'));
 head.books = head.books.filter((b) => b.id === 'bk-2');
-head.books[0].parts[0].topicIds = [];
+head.books[0].topicIds = [];
 head.topics = head.topics.filter((t) => t.id === 'tp-judge');
 head.topics[0].bookIds = ['bk-2'];
 res = await post({ op: 'save', db: head });
 json = res.json();
-assert.deepEqual(json.db.books[0].parts[0].topicIds, ['tp-judge'], '主题挂书后，书那边应补上主题');
+assert.deepEqual(json.db.books[0].topicIds, ['tp-judge'], '主题挂书后，书那边应补上主题');
 console.log('topic<->book mirror: ok');
 
 /* CSRF：没有 X-Psyn 头或跨站 Origin 都要拒绝。 */

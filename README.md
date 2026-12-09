@@ -2,7 +2,7 @@
 
 给 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai) 的读书笔记插件。不按书的章节做笔记，而是按你要的两种形态组织：
 
-1. **整体知识脉络**（脑图）：书 → 部 → 主题 → 概念；
+1. **整体知识脉络**（脑图）：书 → 主题 → 概念；
 2. **原文片段 + 核心概念 的二元索引**：从任意一个核心概念出发，能看到它在哪些原文片段里被提到过。
 
 面板里可以直接建书、建主题、贴原文、勾概念，不需要编辑任何文件。
@@ -11,7 +11,7 @@
 
 | 关系 | 基数 | 存在哪里 |
 | --- | --- | --- |
-| 主题 ↔ 书籍 | N : N | `topics[].bookIds` ⇄ `books[].parts[].topicIds`（自动镜像） |
+| 主题 ↔ 书籍 | N : N | `topics[].bookIds` ⇄ `books[].topicIds`（自动镜像） |
 | 书籍 → 原文片段 | 1 : N | `fragments[].bookId` |
 | 原文片段 ↔ 核心概念 | N : N | `fragments[].conceptIds` |
 | 概念 → 上位概念 | N : N | `concepts[].parentIds`（只影响脑图分层） |
@@ -67,20 +67,31 @@ dsh plugin --profile <name> add github:HarmonicOdyssey/dsh-reading-notes
 
 ## 五个页签
 
-- **脑图**：书 → 部 → 主题 → 概念，节点可折叠，点概念 / 主题 / 书可以跳过去。
+- **脑图**：书 → 主题 → 概念，节点可折叠，点概念 / 主题 / 书可以跳过去。
 - **概念**：左边概念列表带「被提到几次」，右边是它的定义、别名、上位概念，以及**所有提到它的原文片段**——这就是第二种笔记形态的入口。
 - **原文片段**：贴原文（逐字），可写出处 / 批注，概念用逗号分隔或点 chip 加入；列表可搜索、可编辑、可删。
-- **书籍**：建书、改书名 / 作者、挂主题、按「部」组织主题、跳去贴片段。
+- **书籍**：建书、改书名 / 作者、点 chip 挂主题（主题↔书 N:N）、跳去贴片段。
 - **主题**：建主题、写备注、勾选它包含哪些书、哪些概念。
 
 ## 接口（面板用的两个同源路由）
 
 ```
 GET  /dsh-reading-notes/state.json   -> { ok, root, file, exists, db, pid }
+GET  /dsh-reading-notes/update.json  -> { ok, current, latest, sha, date, message, hasUpdate }
 POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear", ... }
 ```
 
 `POST` 必须带 `x-psyn: 1` 头，且 `Origin` 与 `Host` 同源，否则 403（挡 CSRF）。`op: "save"` 收整库：`{ op: "save", db }`。
+
+## 检查更新
+
+面板头部的「检查更新」是**只读**的：它问一次 GitHub 的 `commits/main` 和 `raw/main/package.json`，跟当前装着的版本比对，结果缓存 10 分钟。它不会自己升级——升级要重载 bundle，得你手动跑：
+
+```bash
+dsh plugin --profile desktop update dsh-reading-notes
+```
+
+跑完重启应用。spec 是 `github:` 且没带 ref，所以每次 `update` 取的都是 main 的最新提交；pnpm 会把解析到的 commit 写进 `pnpm-lock.yaml`。
 
 ## 开发
 
