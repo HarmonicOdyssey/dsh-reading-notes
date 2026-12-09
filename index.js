@@ -606,7 +606,8 @@ export function apply(ctx) {
         path: UPDATE_ROUTE,
         handler: async (req, res) => {
           try {
-            sendJson(res, 200, await checkUpdate());
+            const forced = String(req.url ?? '').includes('force');
+            sendJson(res, 200, await checkUpdate(forced));
           } catch (error) {
             sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
           }

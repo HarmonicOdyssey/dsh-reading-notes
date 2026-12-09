@@ -1110,7 +1110,7 @@ button.psyn-danger{color:#a1332b}
               onClick: async () => {
                 setUpdateBusy(true);
                 try {
-                  const res = await fetch(UPDATE, { headers: { accept: 'application/json' }, cache: 'no-store' });
+                  const res = await fetch(`${UPDATE}?force=1&t=${Date.now()}`, { headers: { accept: 'application/json' }, cache: 'no-store' });
                   const json = await res.json().catch(() => ({}));
                   setUpdateInfo(json);
                   if (!json.ok) setError(`检查更新失败：${json.error || res.status}`);
