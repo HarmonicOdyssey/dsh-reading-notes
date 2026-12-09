@@ -334,6 +334,8 @@ function ownVersion() {
   }
 }
 
+const LOADED_VERSION = ownVersion();
+
 function versionParts(v) {
   return String(v).replace(/^v/, '').split('.').map((x) => Number.parseInt(x, 10) || 0);
 }
@@ -385,7 +387,8 @@ async function checkUpdate(force = false) {
   const now = Date.now();
   if (!force && updateCache.payload && now - updateCache.at < UPDATE_TTL) return updateCache.payload;
 
-  const current = ownVersion();
+  const current = LOADED_VERSION;
+  const installed = ownVersion();
   const headers = { 'user-agent': 'dsh-reading-notes-update-check', accept: 'application/vnd.github+json' };
   const payload = {
     ok: true,
@@ -398,6 +401,8 @@ async function checkUpdate(force = false) {
     message: '',
     hasUpdate: false,
     checkedAt: nowIso(),
+    installed,
+    pending: versionNewer(installed, current),
   };
 
   try {
@@ -538,21 +543,32 @@ async function runUpdate() {
   const info = await checkUpdate(true);
   if (!info.ok) return { ok: false, error: `检查更新失败：${info.error}` };
   if (!info.hasUpdate) {
-    return { ok: true, application: 'none', version: info.current, current: info.current, note: '已是最新版本' };
+    const onDisk = ownVersion();
+    return {
+      ok: true,
+      application: 'none',
+      version: onDisk,
+      current: LOADED_VERSION,
+      installed: onDisk,
+      restart: versionNewer(onDisk, LOADED_VERSION),
+      note: versionNewer(onDisk, LOADED_VERSION) ? '已下载，重启后生效' : '已是最新版本',
+    };
   }
   const spec = info.shaFull ? `github:${REPO}#${info.shaFull}` : `github:${REPO}`;
   try {
     const result = await manager.installBundle(spec, { enabled: true, saveExact: true });
     const application = String(result?.application ?? (result?.error ? 'failed' : 'unknown'));
+    const onDisk = ownVersion();
     return {
       ok: !result?.error && application !== 'failed',
       application,
-      version: info.latest,
-      current: info.current,
+      version: onDisk,
+      current: LOADED_VERSION,
+      installed: onDisk,
       spec,
       target: String(result?.target ?? ''),
       error: result?.error ? String(result.error.code ?? result.error.message ?? result.error) : '',
-      restart: application === 'restart-required' || application === 'applied',
+      restart: versionNewer(onDisk, LOADED_VERSION) || application === 'restart-required' || application === 'applied',
     };
   } catch (error) {
     return {

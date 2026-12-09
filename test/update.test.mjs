@@ -150,7 +150,11 @@ async function load() {
     check('返回 restart-required 并带版本', () => {
       assert.equal(out.json.ok, true);
       assert.equal(out.json.application, 'restart-required');
-      assert.equal(out.json.version, '9.9.9');
+      // 装完要报盘上的版本，而不是远端最新号
+      const onDisk = JSON.parse(fs.readFileSync(path.join(PKG, 'package.json'), 'utf8')).version;
+      assert.equal(typeof out.json.installed, 'string');
+      assert.equal(out.json.version, onDisk);
+      assert.equal(out.json.current, onDisk);
     });
 
     /* 3. 已经最新：不重复安装 */

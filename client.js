@@ -1133,8 +1133,12 @@ button.psyn-danger{color:#a1332b}
                     ? `远端 ${updateInfo.latest}｜${updateInfo.sha} ${updateInfo.message}`
                     : `远端 main ${updateInfo.sha}（${String(updateInfo.date).slice(0, 10)}）`,
                 },
-                updateInfo.hasUpdate ? `有新版 v${updateInfo.latest}` : `已是最新 v${updateInfo.current}`,
-                updateInfo.hasUpdate
+                updateInfo.pending
+                  ? `已下载 v${updateInfo.installed}，重启后生效`
+                  : updateInfo.hasUpdate
+                  ? `有新版 v${updateInfo.latest}`
+                  : `已是最新 v${updateInfo.current}`,
+                updateInfo.hasUpdate && !updateInfo.pending
                   ? h(
                       'span',
                       { className: 'psyn-hint', style: { fontSize: 11 }, title: String(updateInfo.message || '') },
@@ -1150,7 +1154,7 @@ button.psyn-danger{color:#a1332b}
                           minute: '2-digit',
                         }),
                     ),
-                updateInfo.hasUpdate
+                updateInfo.hasUpdate && !updateInfo.pending
                   ? h(
                       'button',
                       {
