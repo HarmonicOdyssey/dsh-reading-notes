@@ -1242,7 +1242,7 @@ button.psyn-danger{color:#a1332b}
     exports.inject = ['slots'];
     exports.apply = (ctx) => {
       ensureStyle();
-      ctx.slots.register({ name: 'sidebar.panellist', id: 'reading-notes', order: 23, label: '读书笔记', icon: PanelIcon }, Panel);
+      ctx.slots.register({ name: 'sidebar.panellist', id: 'reading-notes', order: 23, label: '读书笔记' }, PanelIcon);
       ctx.slots.register({ name: 'main', key: 'reading-notes' }, Panel);
     };
 

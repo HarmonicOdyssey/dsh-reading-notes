@@ -1,7 +1,7 @@
 {
   "name": "dsh-reading-notes",
-  "version": "0.4.0",
-  "description": "读书笔记：原文片段 + 核心概念 二元索引，主题/书籍 N:N，面板里直接录入，另带零依赖网页版界面。",
+  "version": "0.4.1",
+  "description": "读书笔记：原文片段 × 核心概念 二元索引，主题/书籍 N:N，侧栏直接录入",
   "type": "module",
   "main": "index.js",
   "exports": {
