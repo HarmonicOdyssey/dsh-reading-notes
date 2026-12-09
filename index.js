@@ -349,6 +349,32 @@ function versionNewer(latest, current) {
   return false;
 }
 
+/**
+ * 读远端的 package.json 版本号。
+ * 先走 api.github.com/contents（每次现算，不被 CDN 缓存），再退回 raw + 时间戳。
+ * raw.githubusercontent 的 CDN 会把 package.json 缓存几分钟，刚发布的版本会被读成旧版本，
+ * 于是「已是最新」——这是 0.6.2 之后才发现的问题。
+ */
+async function fetchRemoteVersion(headers, timeout) {
+  const urls = [
+    `https://api.github.com/repos/${REPO}/contents/package.json?ref=main`,
+    `https://raw.githubusercontent.com/${REPO}/main/package.json?t=${Date.now()}`,
+  ];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { headers, signal: timeout(), cache: 'no-store' });
+      if (!res.ok) continue;
+      const body = await res.json();
+      const text = typeof body?.content === 'string' ? Buffer.from(body.content, 'base64').toString('utf8') : '';
+      const version = text ? JSON.parse(text)?.version : body?.version;
+      if (version) return String(version);
+    } catch {
+      /* 试下一个来源 */
+    }
+  }
+  return '';
+}
+
 let updateCache = { at: 0, payload: null };
 
 /**
@@ -376,12 +402,9 @@ async function checkUpdate(force = false) {
 
   try {
     const timeout = () => AbortSignal.timeout(8000);
-    const [commitRes, pkgRes] = await Promise.all([
+    const [commitRes, latest] = await Promise.all([
       fetch(`https://api.github.com/repos/${REPO}/commits/main`, { headers, signal: timeout() }),
-      fetch(`https://raw.githubusercontent.com/${REPO}/main/package.json`, {
-        headers: { 'user-agent': headers['user-agent'] },
-        signal: timeout(),
-      }),
+      fetchRemoteVersion(headers, timeout),
     ]);
     if (!commitRes.ok) throw new Error(`GitHub 返回 ${commitRes.status}`);
     const commit = await commitRes.json();
@@ -389,10 +412,7 @@ async function checkUpdate(force = false) {
     payload.sha = payload.shaFull.slice(0, 7);
     payload.date = String(commit?.commit?.committer?.date ?? '');
     payload.message = String(commit?.commit?.message ?? '').split('\n')[0].slice(0, 120);
-    if (pkgRes.ok) {
-      const pkg = await pkgRes.json().catch(() => null);
-      if (pkg?.version) payload.latest = String(pkg.version);
-    }
+    payload.latest = latest;
     payload.hasUpdate = Boolean(payload.latest) && versionNewer(payload.latest, current);
     updateCache = { at: now, payload };
     return payload;
