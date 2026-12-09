@@ -1,0 +1,48 @@
+{
+  "name": "dsh-reading-notes",
+  "version": "0.4.0",
+  "description": "读书笔记：原文片段 + 核心概念 二元索引，主题/书籍 N:N，面板里直接录入，另带零依赖网页版界面。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "reading-notes",
+    "psychology",
+    "mindmap",
+    "knowledge-graph"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HarmonicOdyssey/dsh-reading-notes.git"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

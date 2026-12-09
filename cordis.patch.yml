@@ -1,0 +1,14 @@
+# Bundle patch for dsh-reading-notes (ASCII only on purpose: YAML comments are
+# read by the DSH loader, and this repo must survive any editor/encoding).
+#
+# Referenced by package.json -> dsh.bundle.patch. The loader inserts these rows
+# into the profile tree after the bundle layer and before the user's own
+# cordis.patch.yml.
+#
+#   - top level is a YAML array; `insert` appends rows
+#   - `name` must equal the installed package name, otherwise the loader only
+#     warns and skips the row (the plugin then appears to do nothing, silently).
+
+- insert:
+    - id: dsh-reading-notes
+      name: dsh-reading-notes

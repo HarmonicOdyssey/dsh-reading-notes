@@ -1,0 +1,89 @@
+# dsh-reading-notes
+
+给 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai) 的读书笔记插件。不按书的章节做笔记，而是按你要的两种形态组织：
+
+1. **整体知识脉络**（脑图）：书 → 部 → 主题 → 概念；
+2. **原文片段 + 核心概念 的二元索引**：从任意一个核心概念出发，能看到它在哪些原文片段里被提到过。
+
+面板里可以直接建书、建主题、贴原文、勾概念，不需要编辑任何文件。
+
+## 关系模型
+
+| 关系 | 基数 | 存在哪里 |
+| --- | --- | --- |
+| 主题 ↔ 书籍 | N : N | `topics[].bookIds` ⇄ `books[].parts[].topicIds`（自动镜像） |
+| 书籍 → 原文片段 | 1 : N | `fragments[].bookId` |
+| 原文片段 ↔ 核心概念 | N : N | `fragments[].conceptIds` |
+| 概念 → 上位概念 | N : N | `concepts[].parentIds`（只影响脑图分层） |
+
+一个「原文片段」= 表达同一个主题 / 观点的一整段话，由你整段贴进来，插件不替你拆句。
+
+## 安装
+
+DSH 里通过 bundle 安装（`plugin_manager` 的 `install_bundle`）：
+
+```
+github:HarmonicOdyssey/dsh-reading-notes
+```
+
+装完在插件列表里启用 `dsh-reading-notes`，侧边栏会出现「读书笔记」。面板挂在主工作区（`main`，key `reading-notes`）和侧边栏（`sidebar.panellist`）两个槽位。
+
+## 数据放在哪
+
+每个工作目录一份 JSON，明文、可 diff、可以直接用别的工具打开：
+
+```
+<工作目录>/读书笔记/读书笔记.json
+```
+
+面板显示的文件路径就是实际写入的位置。首次打开时如果文件不存在，会得到一份空库；右上角「载入示例」可以灌入一份示例数据（《社会心理学》的 4 段原文）看效果。
+
+结构：
+
+```jsonc
+{
+  "version": 1,
+  "updatedAt": "2026-12-09T09:00:00.000Z",
+  "books":     [{ "id": "bk-...", "name": "", "author": "", "parts": [{ "id": "pt-...", "title": "", "topicIds": [] }] }],
+  "topics":    [{ "id": "tp-...", "name": "", "note": "", "bookIds": [], "conceptIds": [] }],
+  "concepts":  [{ "id": "c-...",  "name": "", "aliases": [], "parentIds": [] }],
+  "fragments": [{ "id": "fg-...", "bookId": "", "bookName": "", "chapter": "", "note": "", "text": "", "conceptIds": [], "addedAt": "" }]
+}
+```
+
+写入是「临时文件 + rename」的原子替换；落盘前会把悬空引用（指向已删除的书 / 概念 / 主题）清掉。
+
+## 五个页签
+
+- **脑图**：书 → 部 → 主题 → 概念，节点可折叠，点概念 / 主题 / 书可以跳过去。
+- **概念**：左边概念列表带「被提到几次」，右边是它的定义、别名、上位概念，以及**所有提到它的原文片段**——这就是第二种笔记形态的入口。
+- **原文片段**：贴原文（逐字），可写出处 / 批注，概念用逗号分隔或点 chip 加入；列表可搜索、可编辑、可删。
+- **书籍**：建书、改书名 / 作者、挂主题、按「部」组织主题、跳去贴片段。
+- **主题**：建主题、写备注、勾选它包含哪些书、哪些概念。
+
+## 接口（面板用的两个同源路由）
+
+```
+GET  /dsh-reading-notes/state.json   -> { ok, root, file, exists, db, pid }
+POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear", ... }
+```
+
+`POST` 必须带 `x-psyn: 1` 头，且 `Origin` 与 `Host` 同源，否则 403（挡 CSRF）。`op: "save"` 收整库：`{ op: "save", db }`。
+
+## 开发
+
+```bash
+node test/host.test.mjs     # host 入口：路由、示例、整库保存、悬空引用、双向镜像、CSRF
+```
+
+测试不需要 DSH 运行时：它把 `index.js` 当普通 ESM 加载，用假的 `ctx` 抓住 `webServer.register` 的 handler，再按面板的真实请求顺序打一遍。
+
+## 已知边界
+
+- 数据是「每个工作目录一份」，跨工作区不共享；面板按「上次保存过的目录 → 进程 cwd」定位，换目录后第一次保存会把新目录记下来。
+- 面板只做手工录入与整理；批量导入 / 导出没有做，直接读写 JSON 即可。
+- 概念合并（两个概念其实是同一个）目前靠手动改别名 + 删除，没有自动去重。
+
+## License
+
+MIT
