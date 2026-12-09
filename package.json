@@ -1,6 +1,6 @@
 {
   "name": "dsh-reading-notes",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "读书笔记：原文片段 × 核心概念 二元索引，主题/书籍 N:N，侧栏直接录入",
   "type": "module",
   "main": "index.js",
@@ -17,7 +17,8 @@
     "locale",
     "icon.svg",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "license": "MIT",
   "keywords": [
