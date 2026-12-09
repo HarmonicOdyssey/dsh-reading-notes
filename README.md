@@ -20,13 +20,25 @@
 
 ## 安装
 
-DSH 里通过 bundle 安装（`plugin_manager` 的 `install_bundle`）：
+DSH 里通过 bundle 安装，spec 用 GitHub 仓库：
 
 ```
 github:HarmonicOdyssey/dsh-reading-notes
 ```
 
-装完在插件列表里启用 `dsh-reading-notes`，侧边栏会出现「读书笔记」。面板挂在主工作区（`main`，key `reading-notes`）和侧边栏（`sidebar.panellist`）两个槽位。
+装完在插件列表里启用 `dsh-reading-notes`，侧边栏会出现「读书笔记」入口（一个书页图标），点它打开主工作区的面板。
+
+命令行安装（`$DSH_HOME/profiles/<name>` 下）：
+
+```bash
+dsh plugin --profile <name> add github:HarmonicOdyssey/dsh-reading-notes
+```
+
+> **手工拷贝目录不算安装。** DSH 桌面版按 pnpm 装出来的布局解析 bundle 条目：只把包拷进 `node_modules` 再手改 `package.json`，条目在 import 阶段就会失败，而宿主只报一句笼统的 `SyntaxError: Invalid or unexpected token`。真装不上时，在 profile 目录里跑一次自带 pnpm 让布局重建：
+>
+> ```bash
+> node <DSH>/resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.cjs install --force --no-frozen-lockfile
+> ```
 
 ## 数据放在哪
 
