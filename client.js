@@ -1139,14 +1139,28 @@ button.psyn-danger{color:#a1332b}
                       'button',
                       {
                         className: 'psyn-b',
+                        disabled: updateBusy,
+                        title: '调用宿主的包管理器，把包更新到远端 main 的最新提交',
                         onClick: async () => {
-                          const ok = await copyText(
-                            'D:\\dsh\\resources\\runtime\\cli\\bin\\dsh.cmd plugin --profile desktop update dsh-reading-notes',
-                          );
-                          setFlash(ok ? '升级命令已复制，跑完重启应用' : '复制失败，请手动输入 dsh plugin --profile desktop update dsh-reading-notes');
+                          setUpdateBusy(true);
+                          try {
+                            const json = await call('update');
+                            setFlash(
+                              json.application === 'none'
+                                ? '已是最新版本'
+                                : json.application === 'restart-required' || json.application === 'applied'
+                                  ? `已更新到 v${json.version}，重启应用后生效`
+                                  : `安装器返回：${json.application || '未知'}`,
+                            );
+                            setUpdateInfo((prev) => (prev && json.ok ? { ...prev, hasUpdate: json.application === 'failed' } : prev));
+                          } catch (error) {
+                            setError(`更新失败：${error instanceof Error ? error.message : error}`);
+                          } finally {
+                            setUpdateBusy(false);
+                          }
                         },
                       },
-                      '复制升级命令',
+                      updateBusy ? '更新中…' : `更新到 v${updateInfo.latest}`,
                     )
                   : null,
               )

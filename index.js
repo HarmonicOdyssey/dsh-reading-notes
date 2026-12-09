@@ -322,6 +322,9 @@ function writeDb(cwd, db) {
 const REPO = 'HarmonicOdyssey/dsh-reading-notes';
 const UPDATE_TTL = 10 * 60 * 1000;
 
+/** 由宿主注入的插件管理器；只有桌面 / Web 宿主才有，命令行环境可能没有。 */
+let pluginManager = null;
+
 function ownVersion() {
   try {
     const file = new URL('./package.json', import.meta.url);
@@ -352,9 +355,9 @@ let updateCache = { at: 0, payload: null };
  * 只读检查：问 GitHub 要 main 的最新提交 + package.json 版本。
  * 不做任何升级动作——升级要重载 bundle，必须由用户自己决定。
  */
-async function checkUpdate() {
+async function checkUpdate(force = false) {
   const now = Date.now();
-  if (updateCache.payload && now - updateCache.at < UPDATE_TTL) return updateCache.payload;
+  if (!force && updateCache.payload && now - updateCache.at < UPDATE_TTL) return updateCache.payload;
 
   const current = ownVersion();
   const headers = { 'user-agent': 'dsh-reading-notes-update-check', accept: 'application/vnd.github+json' };
@@ -364,6 +367,7 @@ async function checkUpdate() {
     current,
     latest: '',
     sha: '',
+    shaFull: '',
     date: '',
     message: '',
     hasUpdate: false,
@@ -381,7 +385,8 @@ async function checkUpdate() {
     ]);
     if (!commitRes.ok) throw new Error(`GitHub 返回 ${commitRes.status}`);
     const commit = await commitRes.json();
-    payload.sha = String(commit?.sha ?? '').slice(0, 7);
+    payload.shaFull = String(commit?.sha ?? '');
+    payload.sha = payload.shaFull.slice(0, 7);
     payload.date = String(commit?.commit?.committer?.date ?? '');
     payload.message = String(commit?.commit?.message ?? '').split('\n')[0].slice(0, 120);
     if (pkgRes.ok) {
@@ -479,6 +484,10 @@ async function handleApi(req, res) {
   try {
     const body = await readBody(req);
     const op = String(body?.op ?? '');
+    if (op === 'update') {
+      sendJson(res, 200, await runUpdate());
+      return;
+    }
     const handler = OPS[op];
     if (!handler) throw new Error(`未知操作：${op}`);
     const cwd = fallbackCwd();
@@ -486,6 +495,54 @@ async function handleApi(req, res) {
     sendJson(res, 200, { ...result, root: notesRoot(cwd), file: notesFile(cwd), pid: process.pid });
   } catch (error) {
     sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * 点击「更新」时真正调用宿主的包管理器（和官方 updater 插件走同一条路：
+ * pluginManager.installBundle(spec, { enabled, saveExact })）。
+ * spec 钉到具体 commit，pnpm 才会重新取包；同 spec 重装会被判成"已安装"而不动。
+ */
+async function runUpdate() {
+  const manager = pluginManager;
+  // 先看有没有安装接口，没有就别浪费一次网络请求。
+  if (!manager || typeof manager.installBundle !== 'function') {
+    return {
+      ok: false,
+      application: 'unsupported',
+      current: ownVersion(),
+      error:
+        '当前运行环境没有开放安装接口，请在终端执行 dsh plugin --profile desktop add github:' + REPO,
+    };
+  }
+  const info = await checkUpdate(true);
+  if (!info.ok) return { ok: false, error: `检查更新失败：${info.error}` };
+  if (!info.hasUpdate) {
+    return { ok: true, application: 'none', version: info.current, current: info.current, note: '已是最新版本' };
+  }
+  const spec = info.shaFull ? `github:${REPO}#${info.shaFull}` : `github:${REPO}`;
+  try {
+    const result = await manager.installBundle(spec, { enabled: true, saveExact: true });
+    const application = String(result?.application ?? (result?.error ? 'failed' : 'unknown'));
+    return {
+      ok: !result?.error && application !== 'failed',
+      application,
+      version: info.latest,
+      current: info.current,
+      spec,
+      target: String(result?.target ?? ''),
+      error: result?.error ? String(result.error.code ?? result.error.message ?? result.error) : '',
+      restart: application === 'restart-required' || application === 'applied',
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      application: 'failed',
+      version: info.latest,
+      current: info.current,
+      spec,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -543,5 +600,19 @@ export function apply(ctx) {
       };
     });
   });
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['pluginManager'], (host) => {
+        pluginManager = host.pluginManager ?? (typeof host.get === 'function' ? host.get('pluginManager') : null) ?? null;
+        if (typeof host.effect === 'function') {
+          host.effect(() => () => {
+            pluginManager = null;
+          });
+        }
+      });
+    } catch {
+      pluginManager = null;
+    }
+  }
   bootMark('apply-done');
 }

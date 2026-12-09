@@ -78,25 +78,45 @@ dsh plugin --profile <name> add github:HarmonicOdyssey/dsh-reading-notes
 ```
 GET  /dsh-reading-notes/state.json   -> { ok, root, file, exists, db, pid }
 GET  /dsh-reading-notes/update.json  -> { ok, current, latest, sha, date, message, hasUpdate }
-POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear", ... }
+POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear" | "update", ... }
 ```
 
 `POST` 必须带 `x-psyn: 1` 头，且 `Origin` 与 `Host` 同源，否则 403（挡 CSRF）。`op: "save"` 收整库：`{ op: "save", db }`。
 
-## 检查更新
+## 检查更新与一键更新
 
-面板头部的「检查更新」是**只读**的：它问一次 GitHub 的 `commits/main` 和 `raw/main/package.json`，跟当前装着的版本比对，结果缓存 10 分钟。它不会自己升级——升级要重载 bundle，得你手动跑：
+面板头部有两个动作：
+
+- **检查更新**：问一次 GitHub 的 `commits/main` 与 `raw/main/package.json`，跟本地版本比，结果缓存 10 分钟。只读，不改任何东西。
+- **更新到 vX**：有新版时才出现。它调用**宿主自己的包管理器**（`pluginManager.installBundle`，和官方 updater 插件同一条路），spec 钉到远端具体 commit：
+
+  ```
+  github:HarmonicOdyssey/dsh-reading-notes#<commit-sha>
+  ```
+
+  钉 commit 是有意的：同一个 spec 重装会被 pnpm 判成"已安装"而什么都不做，只有 spec 变了才会真去取包。
+
+安装结果会就地显示：
+
+| `application` | 面板显示 | 你要做的事 |
+| --- | --- | --- |
+| `applied` / `restart-required` | 已更新到 vX，重启应用后生效 | 重启一次 |
+| `none` | 已是最新版本 | 无 |
+| `failed` / `unsupported` | 更新失败：… | 看提示，或走下面的终端命令 |
+
+宿主没有开放 `pluginManager`（比如某些精简运行环境）时，按钮会直接告诉你用终端装，不会假装成功：
 
 ```bash
-dsh plugin --profile desktop update dsh-reading-notes
+dsh plugin --profile desktop add github:HarmonicOdyssey/dsh-reading-notes
 ```
 
-跑完重启应用。spec 是 `github:` 且没带 ref，所以每次 `update` 取的都是 main 的最新提交；pnpm 会把解析到的 commit 写进 `pnpm-lock.yaml`。
+  更新只替换这个插件自己的包，不动 DSH 本体，也不会自动重启应用。
 
 ## 开发
 
 ```bash
 node test/host.test.mjs       # host 入口：路由、示例、整库保存、悬空引用、双向镜像、CSRF
+node test/update.test.mjs     # 一键更新：无安装器时给命令、有新版时真调 installBundle 且 spec 钉 commit
 npm i --no-save react@18 react-dom@18 jsdom
 node test/client.smoke.mjs    # 客户端：jsdom 里挂面板，点五个页签，点 chip 触发保存
 ```
@@ -108,6 +128,7 @@ node test/client.smoke.mjs    # 客户端：jsdom 里挂面板，点五个页签
 - 数据是「每个工作目录一份」，跨工作区不共享；面板按「上次保存过的目录 → 进程 cwd」定位，换目录后第一次保存会把新目录记下来。
 - 面板只做手工录入与整理；批量导入 / 导出没有做，直接读写 JSON 即可。
 - 概念合并（两个概念其实是同一个）目前靠手动改别名 + 删除，没有自动去重。
+- 「更新到 vX」装完必须重启应用才生效：bundle 在启动时装载，中途换文件不会热替换。
 
 ## License
 
