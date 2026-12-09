@@ -73,10 +73,12 @@ POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear", ... }
 ## 开发
 
 ```bash
-node test/host.test.mjs     # host 入口：路由、示例、整库保存、悬空引用、双向镜像、CSRF
+node test/host.test.mjs       # host 入口：路由、示例、整库保存、悬空引用、双向镜像、CSRF
+npm i --no-save react@18 react-dom@18 jsdom
+node test/client.smoke.mjs    # 客户端：jsdom 里挂面板，点五个页签，点 chip 触发保存
 ```
 
-测试不需要 DSH 运行时：它把 `index.js` 当普通 ESM 加载，用假的 `ctx` 抓住 `webServer.register` 的 handler，再按面板的真实请求顺序打一遍。
+`host.test.mjs` 不需要 DSH 运行时：它把 `index.js` 当普通 ESM 加载，用假的 `ctx` 抓住 `webServer.register` 的 handler，再按面板的真实请求顺序打一遍。`client.smoke.mjs` 用假的 `window.__ModuleLoader__` 拿到模块导出，再把面板挂到 jsdom 上（需要 react / react-dom / jsdom）。
 
 ## 已知边界
 
