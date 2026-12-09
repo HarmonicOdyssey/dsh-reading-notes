@@ -1136,6 +1136,22 @@ button.psyn-danger{color:#a1332b}
                 updateInfo.hasUpdate ? `有新版 v${updateInfo.latest}` : `已是最新 v${updateInfo.current}`,
                 updateInfo.hasUpdate
                   ? h(
+                      'span',
+                      { className: 'psyn-hint', style: { fontSize: 11 }, title: String(updateInfo.message || '') },
+                      `${updateInfo.sha} · ${String(updateInfo.message || '').slice(0, 34)}`,
+                    )
+                  : h(
+                      'span',
+                      { className: 'psyn-hint', style: { fontSize: 11 } },
+                      '检查于 ' +
+                        new Date(updateInfo.checkedAt).toLocaleTimeString('zh-CN', {
+                          hour12: false,
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        }),
+                    ),
+                updateInfo.hasUpdate
+                  ? h(
                       'button',
                       {
                         className: 'psyn-b',
