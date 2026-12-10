@@ -80,6 +80,7 @@ dsh plugin --profile <name> add github:HarmonicOdyssey/dsh-reading-notes
 ```
 GET  /dsh-reading-notes/state.json   -> { ok, root, file, exists, db, pid }
 GET  /dsh-reading-notes/update.json  -> { ok, current, latest, sha, date, message, hasUpdate }
+GET  /dsh-reading-notes/llm-calls.json -> { ok, file, calls: [...] }（最近 20 次模型调用，只读）
 POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear" | "update" | "settings" | "extract", ... }
 ```
 
@@ -102,7 +103,13 @@ POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear" | "upd
 - `{{CONCEPTS}}` → 现有概念名（逗号顿号连成的清单），让模型优先复用你已有的写法；
 - `{{TEXT}}` → 这次贴的原文。
 
-模型没返回合法 JSON、超时（60 秒）、或当前环境没暴露 `ctx.llm`，面板会直接说原因，不会静默失败。
+模型没返回合法 JSON、超时（90 秒）、只输出思考、或当前环境没暴露 `ctx.llm`，面板会直接说原因，不会静默失败。
+
+### 调用留痕
+
+每次调用都会往 `读书笔记/llm-calls.json` 写一条记录（最多 20 条），「设置」页的「最近的模型调用」卡片就是它的可视化：时间、耗时、provider/model、maxTokens、提示词与正文字数、思考字数、`finish` 原因、错误原文、以及完整的结束分片。
+
+记的是"这次调用长什么样"，不存原文和完整回复，所以可以放心把这条记录整段发给别人排查。
 ## 检查更新与一键更新
 
 面板头部有两个动作：

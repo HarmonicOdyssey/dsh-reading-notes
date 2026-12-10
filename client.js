@@ -26,6 +26,7 @@ window.__ModuleLoader__.load({
     const API = '/dsh-reading-notes/api';
     const DATA = '/dsh-reading-notes/state.json';
     const UPDATE = '/dsh-reading-notes/update.json';
+    const LLM_CALLS = '/dsh-reading-notes/llm-calls.json';
 
     /* ------------------------------------------------------------ 数据小工具 */
 
@@ -328,6 +329,22 @@ function Panel() {
       // 两个按钮各管各的忙碌状态：检查是问一下 GitHub，安装是让 pnpm 干活，耗时不在一档。
       const [checkBusy, setCheckBusy] = useState(false);
       const [installBusy, setInstallBusy] = useState(false);
+      // 模型调用留痕（设置页展示）
+      const [calls, setCalls] = useState([]);
+      const [callsBusy, setCallsBusy] = useState(false);
+      const [callsLoaded, setCallsLoaded] = useState(false);
+      async function loadCalls() {
+        setCallsBusy(true);
+        try {
+          const res = await fetch(`${LLM_CALLS}?t=${Date.now()}`, { headers: { accept: 'application/json' }, cache: 'no-store' });
+          const json = await res.json().catch(() => ({}));
+          setCalls(Array.isArray(json.calls) ? json.calls : []);
+        } catch {
+          // 读不到就保持原样
+        } finally {
+          setCallsBusy(false);
+        }
+      }
       const [topicNameEdit, setTopicNameEdit] = useState({});
       const [conceptEdit, setConceptEdit] = useState({ name: '', aliases: '', parents: '' });
       const [collapsed, setCollapsed] = useState({});
@@ -364,6 +381,14 @@ function Panel() {
           if (timer.current) clearTimeout(timer.current);
         };
       }, [refresh]);
+
+      // 进「设置」时顺手拉一次调用留痕，之后靠卡片上的「刷新」。
+      useEffect(() => {
+        if (view === 'settings' && !callsLoaded) {
+          setCallsLoaded(true);
+          loadCalls();
+        }
+      }, [view, callsLoaded]);
 
       const persist = useCallback(async (next) => {
         setBusy(true);
@@ -1223,6 +1248,86 @@ function Panel() {
 
       /* ---------------------------------------------------------- 框架 */
 
+      function renderCalls() {
+        return h(
+          'div',
+          { className: 'psyn-card' },
+          h(
+            'div',
+            { className: 'psyn-row', style: { justifyContent: 'space-between', alignItems: 'center' } },
+            h('h4', null, '最近的模型调用'),
+            h(
+              'div',
+              { className: 'psyn-row', style: { gap: 8 } },
+              h('button', { className: 'psyn-b', disabled: callsBusy, onClick: loadCalls }, callsBusy ? '读取中…' : '刷新'),
+              h(
+                'button',
+                {
+                  className: 'psyn-b',
+                  disabled: !calls.length,
+                  onClick: async () =>
+                    setFlash((await copyText(JSON.stringify(calls[0], null, 2))) ? '已复制最近一次调用' : '复制失败'),
+                },
+                '复制最近一次',
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'psyn-hint', style: { marginBottom: 8, lineHeight: 1.7 } },
+            '每点一次「AI 提概念」就记一条：用的哪个模型、提示词多长、拿到多少字、结束原因、错误原文。',
+            h('br'),
+            '不含原文和完整回复，存在 读书笔记/llm-calls.json，只留最近 20 条。',
+          ),
+          calls.length
+            ? h(
+                'div',
+                { className: 'psyn-list' },
+                calls.map((entry, index) =>
+                  h(
+                    'div',
+                    { key: 'call-' + index, className: 'psyn-frag', style: { padding: '8px 0' } },
+                    h(
+                      'div',
+                      { className: 'psyn-row', style: { gap: 8, flexWrap: 'wrap' } },
+                      h('span', { className: 'psyn-chip', 'data-on': entry.ok ? '1' : '0' }, entry.ok ? '成功' : '失败'),
+                      h('span', { className: 'psyn-sub' }, new Date(entry.at).toLocaleString('zh-CN', { hour12: false })),
+                      h('span', { className: 'psyn-sub' }, `${entry.ms} ms`),
+                      h('span', { className: 'psyn-sub' }, `${entry.provider || '默认'} / ${entry.model || '默认'}`),
+                      h('span', { className: 'psyn-sub' }, `maxTokens ${entry.maxTokens}`),
+                    ),
+                    h(
+                      'div',
+                      { className: 'psyn-sub', style: { marginTop: 4 } },
+                      `提示词 ${entry.promptChars} 字 → 正文 ${entry.outputChars} 字` +
+                        (entry.reasoningChars ? `，思考 ${entry.reasoningChars} 字` : '') +
+                        `，finish=${entry.finish || '无'}`,
+                    ),
+                    entry.error
+                      ? h('div', { className: 'psyn-sub', style: { marginTop: 4, color: '#b3261e' } }, entry.error)
+                      : null,
+                    entry.finishChunk
+                      ? h(
+                          'details',
+                          { style: { marginTop: 4 } },
+                          h('summary', { className: 'psyn-hint' }, '结束分片原文'),
+                          h(
+                            'pre',
+                            {
+                              className: 'psyn-sub',
+                              style: { whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: '6px 0 0', fontSize: 11 },
+                            },
+                            entry.finishChunk,
+                          ),
+                        )
+                      : null,
+                  ),
+                ),
+              )
+            : h('div', { className: 'psyn-empty' }, '还没有调用记录。点一次「AI 提概念」就会有了。'),
+        );
+      }
+
       function renderSettings() {
         const file = state.root ? state.root + '/插件设置.json' : '插件设置.json';
         return h(
@@ -1314,7 +1419,7 @@ function Panel() {
               : view === 'book'
                 ? renderBooks()
                 : view === 'settings'
-                  ? renderSettings()
+                  ? h('div', { style: { display: 'grid', gap: 12 } }, renderSettings(), renderCalls())
                   : renderTopics();
 
       return h(

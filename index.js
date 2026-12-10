@@ -42,6 +42,7 @@ const STATE_FILE = process.env.DSH_READING_NOTES_STATE || path.join(os.tmpdir(),
 const API_ROUTE = '/dsh-reading-notes/api';
 const DATA_ROUTE = '/dsh-reading-notes/state.json';
 const UPDATE_ROUTE = '/dsh-reading-notes/update.json';
+const CALLS_ROUTE = '/dsh-reading-notes/llm-calls.json';
 const MAX_BODY = 8 * 1024 * 1024;
 
 /* ------------------------------------------------------------------ 工具 */
@@ -96,6 +97,70 @@ function notesRoot(cwd) {
 
 function notesFile(cwd) {
   return path.join(notesRoot(cwd), FILE_NAME);
+}
+
+/** 模型调用留痕文件：最近 20 次请求的元信息（不含原文与完整回复），放同一个目录。 */
+const CALL_LOG_LIMIT = 20;
+
+function callsFile(cwd) {
+  return path.join(notesRoot(cwd), 'llm-calls.json');
+}
+
+/** 把任意值压成一段可读、可存、不会炸的 JSON 文本。 */
+function safeJson(value, max = 600) {
+  const seen = new WeakSet();
+  let out;
+  try {
+    out = JSON.stringify(value, (key, val) => {
+      if (typeof val === 'string' && val.length > 200) return val.slice(0, 200) + '…';
+      if (val && typeof val === 'object') {
+        if (seen.has(val)) return '[循环]';
+        seen.add(val);
+      }
+      return val;
+    });
+  } catch {
+    out = String(value);
+  }
+  if (typeof out !== 'string') out = String(out);
+  return out.length > max ? out.slice(0, max) + '…' : out;
+}
+
+/** 结束分片里的 error 可能是字符串 / Error / 普通对象，统一说成人话（避免 [object Object]）。 */
+function describeChunkError(err) {
+  if (!err) return '';
+  if (typeof err === 'string') return err;
+  if (typeof err !== 'object') return String(err);
+  const code = err.code ?? err.type ?? err.kind ?? err.name ?? '';
+  const message = typeof err.message === 'string' ? err.message : '';
+  if (code && message) return String(code) + ': ' + message;
+  if (message) return message;
+  if (code) return String(code);
+  return safeJson(err, 300);
+}
+
+function readCalls(cwd) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(callsFile(cwd), 'utf8'));
+    return Array.isArray(parsed?.calls) ? parsed.calls.slice(0, CALL_LOG_LIMIT) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendCall(cwd, entry) {
+  try {
+    const calls = readCalls(cwd);
+    calls.unshift(entry);
+    fs.mkdirSync(notesRoot(cwd), { recursive: true });
+    fs.writeFileSync(
+      callsFile(cwd),
+      JSON.stringify({ updatedAt: nowIso(), calls: calls.slice(0, CALL_LOG_LIMIT) }, null, 2),
+      'utf8',
+    );
+  } catch {
+    // 留痕失败不影响主流程
+  }
 }
 
 function sampleDb() {
@@ -582,20 +647,59 @@ function getLlmService() {
 async function runExtract(text) {
   const cwd = fallbackCwd();
   const settings = readSettings(cwd);
+  const startedAt = Date.now();
+  const maxTokens = Math.max(1200, Math.min(8000, Number(settings.maxTokens) || 0));
+  let provider = settings.provider;
+  let model = settings.model;
+  let promptChars = 0;
+  let out = '';
+  let reasoning = '';
+  let finishReason = '';
+  let chunkKinds = new Set();
+  let finishDetail = '';
+  let blocked = '';
+  let failure = '';
+  /** 每次调用都留一条痕迹（成功也留），面板「设置」里能回看，报告问题时也拿得出来。 */
+  const logCall = (result, extra) => {
+    try {
+      appendCall(cwd, {
+        at: nowIso(),
+        ms: Date.now() - startedAt,
+        provider: provider || '',
+        model: model || '',
+        maxTokens,
+        promptChars,
+        ok: !!result.ok,
+        error: result.error ? String(result.error) : '',
+        outputChars: out.length,
+        reasoningChars: reasoning.length,
+        finish: finishReason,
+        chunks: Array.from(chunkKinds),
+        finishChunk: finishDetail,
+        ...(extra || {}),
+      });
+    } catch {
+      // 留痕失败不影响主流程
+    }
+    return result;
+  };
   const llm = getLlmService();
   if (!llm || typeof llm.stream !== 'function') {
-    return { ok: false, application: 'unsupported', error: '当前环境没有提供 llm 服务（ctx.llm），没法直接调模型；可以先用「复制提取提示词」' };
+    return logCall({
+      ok: false,
+      application: 'unsupported',
+      error: '当前环境没有提供 llm 服务（ctx.llm），没法直接调模型；可以先用「复制提取提示词」',
+    });
   }
   const body = String(text || '').trim();
-  if (body.length < 8) return { ok: false, error: '原文太短了，至少贴一句完整的话' };
+  if (body.length < 8) return logCall({ ok: false, error: '原文太短了，至少贴一句完整的话' });
 
   const known = readDb(cwd).db.concepts.map((c) => c.name).filter(Boolean).join('、') || '（还没有）';
   const prompt = String(settings.extractPrompt || DEFAULT_EXTRACT_PROMPT)
     .split('{{CONCEPTS}}').join(known)
     .split('{{TEXT}}').join(body);
+  promptChars = prompt.length;
 
-  let provider = settings.provider;
-  let model = settings.model;
   try {
     if (!provider && typeof llm.listProviders === 'function') provider = pickFirstId(await llm.listProviders());
     if (!model && typeof llm.listModels === 'function') model = pickFirstId(await llm.listModels(provider ? { provider } : undefined));
@@ -605,14 +709,6 @@ async function runExtract(text) {
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
-  // 推理模型会把 token 先花在思考上，给太少就会出现"只有思考没有正文"。这里兜一个下限。
-  const maxTokens = Math.max(1200, Math.min(8000, Number(settings.maxTokens) || 0));
-  let out = '';
-  let reasoning = '';
-  let blocked = '';
-  let failure = '';
-  let finishReason = '';
-  let chunkKinds = new Set();
   const decoder = new TextDecoder();
   try {
     let stream = llm.stream({
@@ -644,44 +740,55 @@ async function runExtract(text) {
       else if (chunk.delta && typeof chunk.delta.text === 'string') out += chunk.delta.text;
       if (type === 'finish') {
         finishReason = String(chunk.reason ?? chunk.kind ?? '');
+        finishDetail = safeJson(chunk, 700);
         const bad = chunk.reason && !['stop', 'end', 'length', 'tool-calls'].includes(String(chunk.reason));
         if (!chunk.reason && chunk.kind && chunk.kind !== 'stop' && chunk.kind !== 'end') {
-          failure = String(chunk.error?.message ?? chunk.error?.code ?? chunk.kind);
+          failure = describeChunkError(chunk.error) || String(chunk.kind);
         } else if (bad) {
-          failure = String(chunk.error?.message ?? chunk.error?.code ?? chunk.reason);
+          failure = describeChunkError(chunk.error) || String(chunk.reason);
         }
       }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: /abort/i.test(message) ? '等模型返回超时（90 秒）' : '调用模型失败：' + message };
+    const message = error instanceof Error ? error.message : describeChunkError(error) || String(error);
+    return logCall({
+      ok: false,
+      error: /abort/i.test(message) ? '等模型返回超时（90 秒）' : '调用模型失败：' + message,
+    });
   } finally {
     clearTimeout(timer);
   }
-  if (failure) return { ok: false, error: '模型没有正常结束：' + failure };
+  if (failure) {
+    return logCall({
+      ok: false,
+      error:
+        '模型没有正常结束（finish=' + (finishReason || '无') + '）：' + failure + '｜结束分片：' + (finishDetail || '无'),
+      raw: finishDetail,
+    });
+  }
   if (!out && blocked) out = blocked;
 
   // 一个字都没拿到：多半是推理模型把 token 全用在思考上了，或者适配器换了 chunk 结构。
   if (!out) {
     if (reasoning) {
-      return {
+      return logCall({
         ok: false,
         error:
           '模型只输出了思考过程（' + reasoning.length + ' 字），没给正文。把「设置」里的 maxTokens 调到 2000 以上，或换一个非推理模型再试。',
         raw: reasoning.slice(0, 240),
-      };
+      });
     }
-    return {
+    return logCall({
       ok: false,
       error:
         '模型这次没返回任何文本（finish=' + (finishReason || '无') + '，收到的分片类型：' + (Array.from(chunkKinds).join('/') || '无') + '）。',
-    };
+    });
   }
 
   const truncated = finishReason === 'length' || !/[}\]]\s*$/.test(out.trim());
   const rows = parseConceptList(out);
   if (!rows) {
-    return {
+    return logCall({
       ok: false,
       error:
         '模型没按要求返回 JSON' +
@@ -689,13 +796,17 @@ async function runExtract(text) {
         '。它实际返回的开头：' +
         out.slice(0, 240),
       raw: out.slice(0, 800),
-    };
+    });
   }
   const concepts = toConcepts(rows);
   if (!concepts.length) {
-    return { ok: false, error: '模型给回了 JSON，但里面没有可用的概念名。原始返回：' + out.slice(0, 240), raw: out.slice(0, 800) };
+    return logCall({
+      ok: false,
+      error: '模型给回了 JSON，但里面没有可用的概念名。原始返回：' + out.slice(0, 240),
+      raw: out.slice(0, 800),
+    });
   }
-  return { ok: true, concepts, provider, model, chars: out.length };
+  return logCall({ ok: true, concepts, provider, model, chars: out.length });
 }
 
 /**
@@ -928,10 +1039,23 @@ export function apply(ctx) {
         },
       });
       bootMark('routes-registered');
+      const disposeCalls = child.webServer.register({
+        kind: 'exact',
+        path: CALLS_ROUTE,
+        handler: (req, res) => {
+          try {
+            const cwd = fallbackCwd();
+            sendJson(res, 200, { ok: true, file: callsFile(cwd), calls: readCalls(cwd) });
+          } catch (error) {
+            sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
+          }
+        },
+      });
       return () => {
         disposeData();
         disposeApi();
         disposeUpdate();
+        disposeCalls();
       };
     });
   });

@@ -125,10 +125,7 @@ const HEADERS = { host: 'localhost:1', origin: 'http://localhost:1', 'content-ty
 
 async function get(url) {
   const res = makeRes();
-  await routes.get('/dsh-reading-notes/state.json')(
-    makeReq('GET', url, { host: 'localhost:1' }),
-    res,
-  );
+  await routes.get(url)(makeReq('GET', url, { host: 'localhost:1' }), res);
   return res;
 }
 
@@ -315,6 +312,38 @@ assert.equal(json.ok, false);
 assert.ok(json.error.includes('截断'), '没提示截断：' + json.error);
 llmChunks = null;
 console.log('extract truncated: ok');
+
+/* 适配器用 finish.error 报错时，错误对象不能变成 [object Object]。 */
+llmChunks = [
+  { type: 'text-delta', index: 0, text: '{"concepts":[' },
+  { type: 'finish', reason: 'error', error: { code: 'RATE_LIMIT', message: 'Too many requests' } },
+];
+res = await post({ op: 'extract', text: '认知失调是指个体认识到自己的态度与行为之间存在矛盾时产生的不适感。' });
+json = res.json();
+assert.equal(json.ok, false);
+assert.ok(!String(json.error).includes('[object Object]'), '错误对象没被说清楚：' + json.error);
+assert.ok(String(json.error).includes('RATE_LIMIT'), '错误里没有错误码：' + json.error);
+console.log('extract error object: ok');
+
+/* 每次调用都要留痕：成功、失败各一条，落在 llm-calls.json。 */
+llmChunks = [
+  { type: 'text-delta', index: 0, text: '{"concepts":[{"name":"归因","why":"解释原因"}]}' },
+  { type: 'finish', reason: 'stop' },
+];
+res = await post({ op: 'extract', text: '归因是指人们解释自己或他人行为原因的过程，这会影响后续的情绪与行为。' });
+json = res.json();
+assert.equal(json.ok, true, '留痕用的成功调用没过：' + json.error);
+const callsRes = await get('/dsh-reading-notes/llm-calls.json');
+const calls = callsRes.json();
+assert.equal(calls.ok, true);
+assert.ok(Array.isArray(calls.calls) && calls.calls.length >= 2, '调用留痕条数不对：' + JSON.stringify(calls).slice(0, 160));
+const latest = calls.calls[0];
+assert.equal(latest.ok, true);
+assert.equal(latest.finish, 'stop');
+assert.ok(latest.promptChars > 0 && latest.ms >= 0);
+assert.ok(calls.calls.some((c) => c.ok === false && String(c.error).includes('RATE_LIMIT')), '失败的那次没有留痕');
+llmChunks = null;
+console.log('llm call log: ok');
 
 /* CSRF：没有 X-Psyn 头或跨站 Origin 都要拒绝。 */
 res = await post({ op: 'save', db: {} }, { host: 'localhost:1', 'content-type': 'application/json' });
