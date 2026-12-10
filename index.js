@@ -503,7 +503,9 @@ const DEFAULT_EXTRACT_PROMPT = [
   '{{TEXT}}',
 ].join('\n');
 
-const DEFAULT_SETTINGS = { extractPrompt: DEFAULT_EXTRACT_PROMPT, provider: '', model: '', maxTokens: 600 };
+// 600 对「提示词 + 一整段原文 + 概念 JSON」偏紧，模型很容易吐到一半被截断，
+// 表现出来就是「没按要求返回 JSON」。默认给 1500。
+const DEFAULT_SETTINGS = { extractPrompt: DEFAULT_EXTRACT_PROMPT, provider: '', model: '', maxTokens: 1500 };
 
 function readSettings(cwd) {
   let raw = null;
@@ -631,28 +633,87 @@ async function runExtract(text) {
   }
   if (failure) return { ok: false, error: '模型没有正常结束：' + failure };
 
-  const cleaned = out.trim().replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '').trim();
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start < 0 || end <= start) return { ok: false, error: '模型没按要求返回 JSON', raw: out.slice(0, 400) };
-  let parsed = null;
-  try {
-    parsed = JSON.parse(cleaned.slice(start, end + 1));
-  } catch {
-    return { ok: false, error: '模型返回的 JSON 解析不了', raw: out.slice(0, 400) };
+  const rows = parseConceptList(out);
+  if (!rows) {
+    const looksCut = !/[}\]]\s*$/.test(out.trim());
+    return {
+      ok: false,
+      error:
+        '模型没按要求返回 JSON' +
+        (looksCut ? '（输出像是被截断了，去「设置」把 maxTokens 调到 1500 再试）' : '') +
+        '。它实际返回的开头：' +
+        out.slice(0, 240),
+      raw: out.slice(0, 800),
+    };
   }
-  const rows = Array.isArray(parsed?.concepts) ? parsed.concepts : [];
-  const seen = new Set();
-  const concepts = [];
-  for (const row of rows) {
-    const name = String((row && (row.name ?? row.concept ?? row.term)) || '').trim();
-    if (!name || name.length > 24 || seen.has(name)) continue;
-    seen.add(name);
-    const aliases = Array.isArray(row?.aliases) ? row.aliases.map((x) => String(x).trim()).filter(Boolean).slice(0, 4) : [];
-    concepts.push({ name, aliases, why: String(row?.why ?? '').trim().slice(0, 120) });
-    if (concepts.length >= 8) break;
+  const concepts = toConcepts(rows);
+  if (!concepts.length) {
+    return { ok: false, error: '模型给回了 JSON，但里面没有可用的概念名。原始返回：' + out.slice(0, 240), raw: out.slice(0, 800) };
   }
   return { ok: true, concepts, provider, model, chars: out.length };
+}
+
+/**
+ * 从模型输出里捞出概念数组。
+ *
+ * 不赌模型只吐 JSON：可能带解释、带 ``` 围栏、带尾逗号、用中文引号，
+ * 也可能直接给一个数组。按"最像的那段"依次尝试，全都失败才返回 null。
+ */
+function parseConceptList(raw) {
+  const text = String(raw || '');
+  const cleaned = text.replace(/```[a-zA-Z]*\s*/g, '').trim();
+  const pieces = [];
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) pieces.push(cleaned.slice(firstBrace, lastBrace + 1));
+  const firstBracket = cleaned.indexOf('[');
+  const lastBracket = cleaned.lastIndexOf(']');
+  if (firstBracket >= 0 && lastBracket > firstBracket) pieces.push(cleaned.slice(firstBracket, lastBracket + 1));
+  pieces.push(cleaned);
+
+  for (const piece of pieces) {
+    const variants = [piece, piece.replace(/,\s*([}\]])/g, '$1').replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'")];
+    for (const variant of variants) {
+      try {
+        const data = JSON.parse(variant);
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.concepts)
+            ? data.concepts
+            : Array.isArray(data?.data?.concepts)
+              ? data.data.concepts
+              : Array.isArray(data?.items)
+                ? data.items
+                : Array.isArray(data?.data?.items)
+                  ? data.data.items
+                  : // 兜底：对象里只有一个数组字段时，那多半就是概念清单（例如 {"核心概念":[...]}）
+                    data && typeof data === 'object'
+                    ? Object.values(data).find((v) => Array.isArray(v) && v.length)
+                    : null;
+        if (list && list.length) return list;
+      } catch {
+        // 换下一种切法
+      }
+    }
+  }
+  return null;
+}
+
+/** 把模型给的行收拾成 { name, aliases, why }，名称去重、限长、限条数。 */
+function toConcepts(rows) {
+  const seen = new Set();
+  const out = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row) continue;
+    const rawName = row.name ?? row.concept ?? row.term ?? row.title ?? (typeof row === 'string' ? row : '');
+    const name = String(rawName || '').trim().slice(0, 24);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const aliases = Array.isArray(row.aliases) ? row.aliases.map((x) => String(x).trim()).filter(Boolean).slice(0, 4) : [];
+    out.push({ name, aliases, why: String(row.why ?? '').trim().slice(0, 120) });
+    if (out.length >= 8) break;
+  }
+  return out;
 }
 
 const OPS = {

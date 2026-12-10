@@ -28,15 +28,22 @@ const routes = new Map();
 
 /* 假的 ctx.llm：够 host 调一次流式请求、把 JSON 塞回来。 */
 let lastLlmRequest = null;
+/* 想模拟"模型不照格式回"的测试，把这段设成任意文本即可。 */
+let llmReply = null;
+const DEFAULT_LLM_REPLY =
+  '{"concepts":[{"name":"认知失调","aliases":["cognitive dissonance"],"why":"态度与行为冲突带来的不适"},' +
+  '{"name":"态度—行为一致性","aliases":[],"why":"为了减少不适去调整态度"}]}';
 const fakeLlm = {
   listProviders: () => ['deepseek-official'],
   listModels: () => [{ id: 'deepseek-chat', provider: 'deepseek-official' }],
   stream(options) {
     lastLlmRequest = options;
+    const text = llmReply ?? DEFAULT_LLM_REPLY;
+    const half = Math.floor(text.length / 2);
     return (async function* () {
       yield { type: 'block-start' };
-      yield { type: 'text-delta', text: '{"concepts":[{"name":"认知失调","aliases":["cognitive dissonance"],"why":"态度与行为冲突带来的不适"}' };
-      yield { type: 'text-delta', text: ',{"name":"态度—行为一致性","aliases":[],"why":"为了减少不适去调整态度"}]}' };
+      yield { type: 'text-delta', text: text.slice(0, half) };
+      yield { type: 'text-delta', text: text.slice(half) };
       yield { type: 'finish', kind: 'stop' };
     })();
   },
@@ -236,6 +243,33 @@ json = res.json();
 assert.equal(json.ok, false);
 assert.equal(lastLlmRequest, null, '短文本不该调模型');
 console.log('extract guard: ok');
+
+/* 模型不老实时的解析：带解释、带围栏、尾逗号、中文引号、纯数组，都要能吃下。 */
+const messy = [
+  '好的，我从这段话里抽到两个概念：\n```json\n{"concepts":[{"name":"认知失调","aliases":["cognitive dissonance"],"why":"不适感"},\n{"name":"态度—行为一致性","why":"减少不适"},]}\n```',
+  '{"data":{"concepts":[{"name":"归因","why":"解释原因"}]}}',
+  '[{"name":"自我","why":"自我概念"}]',
+  '{"concepts":[{"concept":"\\\\u5f52\\\\u56e0","why":"x"}]}',
+];
+for (const text of messy) {
+  llmReply = text;
+  res = await post({ op: 'extract', text: '人们倾向于把行为的原因归结为内部特质，而低估情境的作用，这被称为基本归因错误。' });
+  json = res.json();
+  assert.equal(json.ok, true, '解析失败：' + json.error + ' | 输入=' + text.slice(0, 40));
+  assert.ok(json.concepts.length >= 1, '没解析出概念：' + text.slice(0, 40));
+}
+llmReply = null;
+console.log('extract tolerant parse: ok');
+
+/* 完全不是 JSON 时，错误信息要带上模型的原话，方便判断是截断还是跑题。 */
+llmReply = '这段话主要在讨论认知失调，它让人不舒服。';
+res = await post({ op: 'extract', text: '认知失调是指个体认识到自己的态度之间、或者态度与行为之间存在矛盾时产生的不适感。' });
+json = res.json();
+assert.equal(json.ok, false);
+assert.ok(json.error.includes('模型没按要求返回 JSON'), '错误文案变了：' + json.error);
+assert.ok(json.error.includes('这段话主要在讨论'), '错误里没有带上模型原话');
+llmReply = null;
+console.log('extract bad reply: ok');
 
 /* CSRF：没有 X-Psyn 头或跨站 Origin 都要拒绝。 */
 res = await post({ op: 'save', db: {} }, { host: 'localhost:1', 'content-type': 'application/json' });
