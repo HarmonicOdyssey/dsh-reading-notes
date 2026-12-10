@@ -604,43 +604,88 @@ async function runExtract(text) {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60000);
+  const timer = setTimeout(() => controller.abort(), 90000);
+  // 推理模型会把 token 先花在思考上，给太少就会出现"只有思考没有正文"。这里兜一个下限。
+  const maxTokens = Math.max(1200, Math.min(8000, Number(settings.maxTokens) || 0));
   let out = '';
+  let reasoning = '';
+  let blocked = '';
   let failure = '';
+  let finishReason = '';
+  let chunkKinds = new Set();
+  const decoder = new TextDecoder();
   try {
     let stream = llm.stream({
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
       messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-      maxTokens: settings.maxTokens,
+      maxTokens,
       signal: controller.signal,
     });
     // 有的适配器把 stream() 做成 async 函数（返回 Promise），两种都接住。
     if (stream && typeof stream.then === 'function') stream = await stream;
     for await (const chunk of stream) {
       if (!chunk) continue;
-      if (typeof chunk.text === 'string' && chunk.text) out += chunk.text;
+      // 万一拿到的是字节流（ReadableStream<Uint8Array>），按 UTF-8 解出来。
+      if (chunk instanceof Uint8Array) {
+        out += decoder.decode(chunk, { stream: true });
+        continue;
+      }
+      if (typeof chunk === 'string') {
+        out += chunk;
+        continue;
+      }
+      const type = String(chunk.type ?? '');
+      chunkKinds.add(type);
+      if (type === 'reasoning-delta' && typeof chunk.text === 'string') reasoning += chunk.text;
+      else if (type === 'text-delta' && typeof chunk.text === 'string') out += chunk.text;
+      else if (type === 'block-end' && chunk.block && chunk.block.type === 'text') blocked += String(chunk.block.text ?? '');
+      else if (typeof chunk.text === 'string' && chunk.text) out += chunk.text;
       else if (chunk.delta && typeof chunk.delta.text === 'string') out += chunk.delta.text;
-      if (chunk.type === 'finish' && chunk.kind && chunk.kind !== 'stop' && chunk.kind !== 'end') {
-        failure = String(chunk.error?.message ?? chunk.error?.code ?? chunk.kind);
+      if (type === 'finish') {
+        finishReason = String(chunk.reason ?? chunk.kind ?? '');
+        const bad = chunk.reason && !['stop', 'end', 'length', 'tool-calls'].includes(String(chunk.reason));
+        if (!chunk.reason && chunk.kind && chunk.kind !== 'stop' && chunk.kind !== 'end') {
+          failure = String(chunk.error?.message ?? chunk.error?.code ?? chunk.kind);
+        } else if (bad) {
+          failure = String(chunk.error?.message ?? chunk.error?.code ?? chunk.reason);
+        }
       }
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: /abort/i.test(message) ? '等模型返回超时（60 秒）' : '调用模型失败：' + message };
+    return { ok: false, error: /abort/i.test(message) ? '等模型返回超时（90 秒）' : '调用模型失败：' + message };
   } finally {
     clearTimeout(timer);
   }
   if (failure) return { ok: false, error: '模型没有正常结束：' + failure };
+  if (!out && blocked) out = blocked;
 
+  // 一个字都没拿到：多半是推理模型把 token 全用在思考上了，或者适配器换了 chunk 结构。
+  if (!out) {
+    if (reasoning) {
+      return {
+        ok: false,
+        error:
+          '模型只输出了思考过程（' + reasoning.length + ' 字），没给正文。把「设置」里的 maxTokens 调到 2000 以上，或换一个非推理模型再试。',
+        raw: reasoning.slice(0, 240),
+      };
+    }
+    return {
+      ok: false,
+      error:
+        '模型这次没返回任何文本（finish=' + (finishReason || '无') + '，收到的分片类型：' + (Array.from(chunkKinds).join('/') || '无') + '）。',
+    };
+  }
+
+  const truncated = finishReason === 'length' || !/[}\]]\s*$/.test(out.trim());
   const rows = parseConceptList(out);
   if (!rows) {
-    const looksCut = !/[}\]]\s*$/.test(out.trim());
     return {
       ok: false,
       error:
         '模型没按要求返回 JSON' +
-        (looksCut ? '（输出像是被截断了，去「设置」把 maxTokens 调到 1500 再试）' : '') +
+        (truncated ? '（输出像是被截断了，去「设置」把 maxTokens 调到 2000 再试）' : '') +
         '。它实际返回的开头：' +
         out.slice(0, 240),
       raw: out.slice(0, 800),

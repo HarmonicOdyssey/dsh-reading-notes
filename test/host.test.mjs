@@ -30,6 +30,8 @@ const routes = new Map();
 let lastLlmRequest = null;
 /* 想模拟"模型不照格式回"的测试，把这段设成任意文本即可。 */
 let llmReply = null;
+/* 想完全掌控分片时用它（例如只给 reasoning-delta、只给字节流、给 length 结束）。 */
+let llmChunks = null;
 const DEFAULT_LLM_REPLY =
   '{"concepts":[{"name":"认知失调","aliases":["cognitive dissonance"],"why":"态度与行为冲突带来的不适"},' +
   '{"name":"态度—行为一致性","aliases":[],"why":"为了减少不适去调整态度"}]}';
@@ -38,13 +40,19 @@ const fakeLlm = {
   listModels: () => [{ id: 'deepseek-chat', provider: 'deepseek-official' }],
   stream(options) {
     lastLlmRequest = options;
+    if (llmChunks) {
+      const chunks = llmChunks;
+      return (async function* () {
+        for (const c of chunks) yield c;
+      })();
+    }
     const text = llmReply ?? DEFAULT_LLM_REPLY;
     const half = Math.floor(text.length / 2);
     return (async function* () {
-      yield { type: 'block-start' };
-      yield { type: 'text-delta', text: text.slice(0, half) };
-      yield { type: 'text-delta', text: text.slice(half) };
-      yield { type: 'finish', kind: 'stop' };
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text: text.slice(0, half) };
+      yield { type: 'text-delta', index: 0, text: text.slice(half) };
+      yield { type: 'finish', reason: 'stop' };
     })();
   },
 };
@@ -270,6 +278,43 @@ assert.ok(json.error.includes('模型没按要求返回 JSON'), '错误文案变
 assert.ok(json.error.includes('这段话主要在讨论'), '错误里没有带上模型原话');
 llmReply = null;
 console.log('extract bad reply: ok');
+
+/* 推理模型只吐思考、正文一个字没有：要明确说是"只输出了思考过程"。 */
+llmChunks = [
+  { type: 'block-start', index: 0, blockType: 'reasoning' },
+  { type: 'reasoning-delta', index: 0, text: '先判断这段话在讲六个视角……' },
+  { type: 'finish', reason: 'length' },
+];
+res = await post({ op: 'extract', text: '现代心理学由6个主要视角构成，它们是生物视角、认知视角、行为视角、全人视角、发展视角和社会文化视角。' });
+json = res.json();
+assert.equal(json.ok, false);
+assert.ok(json.error.includes('只输出了思考过程'), '没识别成推理截断：' + json.error);
+console.log('extract reasoning-only: ok');
+
+/* 什么都收不到（分片结构不认识时就是这种表现）也要说清楚。 */
+llmChunks = [{ type: 'finish', reason: 'stop' }];
+res = await post({ op: 'extract', text: '现代心理学由6个主要视角构成，它们是生物视角、认知视角、行为视角、全人视角、发展视角和社会文化视角。' });
+json = res.json();
+assert.equal(json.ok, false);
+assert.ok(json.error.includes('没返回任何文本'), '空返回的文案不对：' + json.error);
+console.log('extract empty stream: ok');
+
+/* 有的适配器给的是字节流，也要能解出 UTF-8。 */
+llmChunks = [new TextEncoder().encode('{"concepts":[{"name":"社会文化视角","why":"从文化看行为"}]}'), { type: 'finish', reason: 'stop' }];
+res = await post({ op: 'extract', text: '现代心理学由6个主要视角构成，它们是生物视角、认知视角、行为视角、全人视角、发展视角和社会文化视角。' });
+json = res.json();
+assert.equal(json.ok, true, '字节流没解开：' + json.error);
+assert.equal(json.concepts[0].name, '社会文化视角');
+console.log('extract byte stream: ok');
+
+/* finish=length 且 JSON 不完整：要提示截断。 */
+llmChunks = [{ type: 'text-delta', index: 0, text: '{"concepts":[{"name":"生' }, { type: 'finish', reason: 'length' }];
+res = await post({ op: 'extract', text: '现代心理学由6个主要视角构成，它们是生物视角、认知视角、行为视角、全人视角、发展视角和社会文化视角。' });
+json = res.json();
+assert.equal(json.ok, false);
+assert.ok(json.error.includes('截断'), '没提示截断：' + json.error);
+llmChunks = null;
+console.log('extract truncated: ok');
 
 /* CSRF：没有 X-Psyn 头或跨站 Origin 都要拒绝。 */
 res = await post({ op: 'save', db: {} }, { host: 'localhost:1', 'content-type': 'application/json' });
