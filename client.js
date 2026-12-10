@@ -325,7 +325,9 @@ function Panel() {
       const [topicDraft, setTopicDraft] = useState({ name: '' });
       const [bookNameEdit, setBookNameEdit] = useState({});
       const [updateInfo, setUpdateInfo] = useState(null);
-      const [updateBusy, setUpdateBusy] = useState(false);
+      // 两个按钮各管各的忙碌状态：检查是问一下 GitHub，安装是让 pnpm 干活，耗时不在一档。
+      const [checkBusy, setCheckBusy] = useState(false);
+      const [installBusy, setInstallBusy] = useState(false);
       const [topicNameEdit, setTopicNameEdit] = useState({});
       const [conceptEdit, setConceptEdit] = useState({ name: '', aliases: '', parents: '' });
       const [collapsed, setCollapsed] = useState({});
@@ -1331,10 +1333,10 @@ function Panel() {
             'button',
             {
               className: 'psyn-b',
-              disabled: updateBusy,
+              disabled: checkBusy || installBusy,
               title: '问一次 GitHub：main 的最新提交与版本',
               onClick: async () => {
-                setUpdateBusy(true);
+                setCheckBusy(true);
                 try {
                   const res = await fetch(`${UPDATE}?force=1&t=${Date.now()}`, { headers: { accept: 'application/json' }, cache: 'no-store' });
                   const json = await res.json().catch(() => ({}));
@@ -1343,11 +1345,11 @@ function Panel() {
                 } catch (error) {
                   setError(`检查更新失败：${error instanceof Error ? error.message : error}`);
                 } finally {
-                  setUpdateBusy(false);
+                  setCheckBusy(false);
                 }
               },
             },
-            updateBusy ? '检查中…' : '检查更新',
+            checkBusy ? '检查中…' : '检查更新',
           ),
           updateInfo && updateInfo.ok
             ? h(
@@ -1385,28 +1387,37 @@ function Panel() {
                       'button',
                       {
                         className: 'psyn-b',
-                        disabled: updateBusy,
-                        title: '调用宿主的包管理器，把包更新到远端 main 的最新提交',
+                        disabled: installBusy || checkBusy,
+                        title: '调用宿主的包管理器，把包更新到远端 main 的最新提交（可能要一两分钟）',
                         onClick: async () => {
-                          setUpdateBusy(true);
+                          setInstallBusy(true);
+                          setFlash('正在安装，可能要一两分钟…');
                           try {
                             const json = await call('update');
-                            setFlash(
-                              json.application === 'none'
-                                ? '已是最新版本'
-                                : json.application === 'restart-required' || json.application === 'applied'
-                                  ? `已更新到 v${json.version}，重启应用后生效`
-                                  : `安装器返回：${json.application || '未知'}`,
-                            );
-                            setUpdateInfo((prev) => (prev && json.ok ? { ...prev, hasUpdate: json.application === 'failed' } : prev));
+                            if (!json.ok || json.application === 'failed') {
+                              setError(`更新失败：${json.error || json.application || '未知原因'}`);
+                              setUpdateInfo((prev) => (prev ? { ...prev, hasUpdate: true } : prev));
+                            } else if (json.application === 'none') {
+                              setUpdateInfo((prev) => (prev ? { ...prev, hasUpdate: false } : prev));
+                              setFlash('已是最新版本');
+                            } else {
+                              setUpdateInfo((prev) =>
+                                prev ? { ...prev, hasUpdate: false, pending: true, installed: json.installed || json.version } : prev,
+                              );
+                              setFlash(
+                                json.restart
+                                  ? `已下载 v${json.installed || json.version}，重启应用后生效`
+                                  : `已更新到 v${json.version}`,
+                              );
+                            }
                           } catch (error) {
                             setError(`更新失败：${error instanceof Error ? error.message : error}`);
                           } finally {
-                            setUpdateBusy(false);
+                            setInstallBusy(false);
                           }
                         },
                       },
-                      updateBusy ? '更新中…' : `更新到 v${updateInfo.latest}`,
+                      installBusy ? '更新中…' : `更新到 v${updateInfo.latest}`,
                     )
                   : null,
               )
