@@ -262,7 +262,54 @@ button.psyn-danger{color:#a1332b}
       );
     }
 
-    function Panel() {
+    function buildExtractPrompt(db, draft) {
+  const book = db.books.find((b) => b.id === draft.bookId);
+  const bookName = book ? book.name : '（未选书）';
+  const known = db.concepts
+    .map((c) => c.name)
+    .filter(Boolean)
+    .sort();
+  const list = known.length > 0 ? known.join('、') : '（还没有）';
+  return [
+    '你是我的心理学读书助手。请从下面这段原文里提取"核心概念"，我要用来建知识图谱。',
+    '',
+    '规则：',
+    '1. 只提原文真正在论述的概念（术语、机制、效应、理论名），不要提泛泛的词；',
+    '2. 每个概念给四个字段：name（中文标准名）、aka（英文或别名，没有就留空）、parent（上级概念，从"现有概念"里选，没有就留空）、why（不超过 20 字，说明这段原文为什么提到它）；',
+    '3. 优先复用"现有概念"里已有的名字；能挂到已有概念下面就直接挂，不要造同义的新名；',
+    '4. 最多 5 个，宁少勿多；',
+    '5. 只输出 JSON 数组，不要任何解释文字。',
+    '',
+    '现有概念：' + list,
+    '',
+    '原文（《' + bookName + '》' + (draft.chapter ? ' ' + draft.chapter : '') + '）：',
+    String(draft.text || '').trim(),
+  ].join('\n');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
+  }
+}
+
+function Panel() {
       const [state, setState] = useState({ loading: true, error: '', root: '', file: '', exists: false });
       const [db, setDb] = useState(emptyDb);
       const [view, setView] = useState('map');
@@ -513,6 +560,19 @@ button.psyn-danger{color:#a1332b}
                   },
                 },
                 '存入片段',
+              ),
+              h(
+                'button',
+                {
+                  className: 'psyn-b',
+                  disabled: !String(draft.text || '').trim(),
+                  title: '把这段原文和现有概念组织成给大模型用的提示词，复制到任何对话里都能得到严格格式的概念清单',
+                  onClick: async () => {
+                    const ok = await copyText(buildExtractPrompt(db, draft));
+                    setFlash(ok ? '提示词已复制，粘到对话里即可' : '复制失败，请手动选择');
+                  },
+                },
+                '复制提取提示词',
               ),
               h('span', { className: 'psyn-hint' }, `本书已有 ${db.fragments.filter((f) => f.bookId === draft.bookId).length} 段`),
             ),
