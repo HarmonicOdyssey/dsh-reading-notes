@@ -65,7 +65,7 @@ dsh plugin --profile <name> add github:HarmonicOdyssey/dsh-reading-notes
 
 写入是「临时文件 + rename」的原子替换；落盘前会把悬空引用（指向已删除的书 / 概念 / 主题）清掉。
 
-## 五个页签
+## 六个页签
 
 - **脑图**：书 → 主题 → 概念，节点可折叠，点概念 / 主题 / 书可以跳过去。
 - **概念**：左边概念列表带「被提到几次」，右边是它的定义、别名、上位概念，以及**所有提到它的原文片段**——这就是第二种笔记形态的入口。
@@ -73,17 +73,36 @@ dsh plugin --profile <name> add github:HarmonicOdyssey/dsh-reading-notes
   录入框旁的「复制提取提示词」把原文、现有概念清单、输出格式拼成一段提示词，粘到任何大模型里，回来就是一份 JSON 概念清单（name / aka / parent / why），照着点 chip 即可。
 - **书籍**：建书、改书名 / 作者、点 chip 挂主题（主题↔书 N:N）、跳去贴片段。
 - **主题**：建主题、写备注、勾选它包含哪些书、哪些概念。
+- **设置**：「AI 提概念」用的提示词、provider、model、maxTokens。
 
 ## 接口（面板用的两个同源路由）
 
 ```
 GET  /dsh-reading-notes/state.json   -> { ok, root, file, exists, db, pid }
 GET  /dsh-reading-notes/update.json  -> { ok, current, latest, sha, date, message, hasUpdate }
-POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear" | "update", ... }
+POST /dsh-reading-notes/api          -> { op: "save" | "sample" | "clear" | "update" | "settings" | "extract", ... }
 ```
 
 `POST` 必须带 `x-psyn: 1` 头，且 `Origin` 与 `Host` 同源，否则 403（挡 CSRF）。`op: "save"` 收整库：`{ op: "save", db }`。
 
+## AI 提概念（走宿主 ctx.llm）
+
+贴完原文，点录入框下面的「AI 提概念」：host 侧调用 `ctx.llm.stream(...)`，把提示词（含现有概念清单）发给当前 profile 配的模型，要求它只回 JSON：
+
+```json
+{"concepts":[{"name":"认知失调","aliases":["cognitive dissonance"],"why":"这句话里它指什么"}]}
+```
+
+返回的每个 `name` 变成一枚候选 chip，**点一下才写进片段的输入框**，再点「存入片段」才算落盘。模型只给建议，不直接改你的库。
+
+为什么不自己发 HTTP：`@deepseek-ai/dsh-llm` 是官方文档里「进入提供方适配器的唯一受支持路径」，凭据、路由、重试、配额错误码都由它统一处理；插件绕过它直连 API 等于把账号和限流逻辑复制一份。
+
+提示词在「设置」页改，存到数据目录的 `插件设置.json`。两个变量：
+
+- `{{CONCEPTS}}` → 现有概念名（逗号顿号连成的清单），让模型优先复用你已有的写法；
+- `{{TEXT}}` → 这次贴的原文。
+
+模型没返回合法 JSON、超时（60 秒）、或当前环境没暴露 `ctx.llm`，面板会直接说原因，不会静默失败。
 ## 检查更新与一键更新
 
 面板头部有两个动作：

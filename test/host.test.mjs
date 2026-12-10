@@ -26,6 +26,22 @@ delete process.env.DSH_CWD;
 
 const routes = new Map();
 
+/* 假的 ctx.llm：够 host 调一次流式请求、把 JSON 塞回来。 */
+let lastLlmRequest = null;
+const fakeLlm = {
+  listProviders: () => ['deepseek-official'],
+  listModels: () => [{ id: 'deepseek-chat', provider: 'deepseek-official' }],
+  stream(options) {
+    lastLlmRequest = options;
+    return (async function* () {
+      yield { type: 'block-start' };
+      yield { type: 'text-delta', text: '{"concepts":[{"name":"认知失调","aliases":["cognitive dissonance"],"why":"态度与行为冲突带来的不适"}' };
+      yield { type: 'text-delta', text: ',{"name":"态度—行为一致性","aliases":[],"why":"为了减少不适去调整态度"}]}' };
+      yield { type: 'finish', kind: 'stop' };
+    })();
+  },
+};
+
 function fakeCtx() {
   const child = {
     webServer: {
@@ -39,6 +55,7 @@ function fakeCtx() {
     },
   };
   return {
+    llm: fakeLlm,
     inject(_names, cb) {
       cb(child);
     },
@@ -183,6 +200,39 @@ res = await post({ op: 'save', db: head });
 json = res.json();
 assert.deepEqual(json.db.books[0].topicIds, ['tp-judge'], '主题挂书后，书那边应补上主题');
 console.log('topic<->book mirror: ok');
+
+/* 设置：提示词存到 插件设置.json，下一次读数据要能带回来。 */
+res = await post({ op: 'settings', settings: { extractPrompt: '自定义提示：{{CONCEPTS}} | {{TEXT}}', maxTokens: 900 } });
+json = res.json();
+assert.equal(json.ok, true);
+assert.equal(json.settings.maxTokens, 900, 'maxTokens 没存下来');
+res = await get('/dsh-reading-notes/state.json');
+json = res.json();
+assert.equal(json.settings.extractPrompt, '自定义提示：{{CONCEPTS}} | {{TEXT}}', 'state.json 没带上设置');
+console.log('settings round-trip: ok');
+
+/* 提概念：走 ctx.llm.stream，prompt 里的两个变量都要被替换掉。 */
+res = await post({ op: 'extract', text: '认知失调是指个体认识到自己的态度之间、或者态度与行为之间存在矛盾时产生的不适感。' });
+json = res.json();
+assert.equal(json.ok, true, 'extract 失败：' + json.error);
+assert.equal(json.concepts.length, 2);
+assert.equal(json.concepts[0].name, '认知失调');
+assert.ok(lastLlmRequest, '没有调用 llm.stream');
+assert.equal(lastLlmRequest.provider, 'deepseek-official');
+assert.equal(lastLlmRequest.model, 'deepseek-chat');
+const sent = lastLlmRequest.messages[0].content[0].text;
+assert.ok(!sent.includes('{{TEXT}}'), '{{TEXT}} 没被替换');
+assert.ok(!sent.includes('{{CONCEPTS}}'), '{{CONCEPTS}} 没被替换');
+assert.ok(sent.includes('认知失调是指个体认识到自己的态度之间'), '原文没进 prompt');
+console.log('extract via ctx.llm: ok');
+
+/* 短文本要被挡掉，不浪费一次模型调用。 */
+lastLlmRequest = null;
+res = await post({ op: 'extract', text: '太短' });
+json = res.json();
+assert.equal(json.ok, false);
+assert.equal(lastLlmRequest, null, '短文本不该调模型');
+console.log('extract guard: ok');
 
 /* CSRF：没有 X-Psyn 头或跨站 Origin 都要拒绝。 */
 res = await post({ op: 'save', db: {} }, { host: 'localhost:1', 'content-type': 'application/json' });

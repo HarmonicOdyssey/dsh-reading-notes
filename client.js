@@ -329,6 +329,13 @@ function Panel() {
       const [topicNameEdit, setTopicNameEdit] = useState({});
       const [conceptEdit, setConceptEdit] = useState({ name: '', aliases: '', parents: '' });
       const [collapsed, setCollapsed] = useState({});
+      const [settings, setSettings] = useState(null);
+      const [promptDraft, setPromptDraft] = useState('');
+      const [providerDraft, setProviderDraft] = useState('');
+      const [modelDraft, setModelDraft] = useState('');
+      const [maxTokensDraft, setMaxTokensDraft] = useState('600');
+      const [extractBusy, setExtractBusy] = useState(false);
+      const [candidates, setCandidates] = useState([]);
       const timer = useRef(null);
 
       const setError = (msg) => setState((s) => ({ ...s, error: msg ? String(msg) : '' }));
@@ -339,6 +346,7 @@ function Panel() {
           const json = await loadState();
           const next = json.db || emptyDb();
           setDb(next);
+          applySettings(json.settings || null);
           setState({ loading: false, error: '', root: json.root || '', file: json.file || '', exists: !!json.exists });
           setSelBook((cur) => (byId(next.books, cur) ? cur : (next.books[0] || {}).id || ''));
           setSelTopic((cur) => (byId(next.topics, cur) ? cur : (next.topics[0] || {}).id || ''));
@@ -387,6 +395,70 @@ function Panel() {
         },
         [db, persist],
       );
+
+      function applySettings(next) {
+        setSettings(next);
+        setPromptDraft((next && next.extractPrompt) || '');
+        setProviderDraft((next && next.provider) || '');
+        setModelDraft((next && next.model) || '');
+        setMaxTokensDraft(String((next && next.maxTokens) || 600));
+      }
+
+      const saveSettings = async (override) => {
+        setBusy(true);
+        try {
+          const patch = override || {
+            extractPrompt: promptDraft,
+            provider: providerDraft,
+            model: modelDraft,
+            maxTokens: Number(maxTokensDraft) || 600,
+          };
+          const json = await call('settings', { settings: patch });
+          if (json.settings) applySettings(json.settings);
+          setFlash(override && override.extractPrompt === '' ? '已恢复默认提示词' : '设置已保存');
+        } catch (error) {
+          setError(error instanceof Error ? error.message : String(error));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const addConceptName = (name) => {
+        const clean = String(name || '').trim();
+        if (!clean) return;
+        setDraft((d) => {
+          const list = String(d.concepts || '')
+            .split(/[，,;；\s]+/)
+            .map((x) => x.trim())
+            .filter(Boolean);
+          if (list.includes(clean)) return d;
+          list.push(clean);
+          return { ...d, concepts: list.join('，') };
+        });
+      };
+
+      const doExtract = async () => {
+        const text = String(draft.text || '').trim();
+        if (!text) return setError('先贴原文，再让模型抽概念');
+        setExtractBusy(true);
+        setCandidates([]);
+        setError('');
+        try {
+          const json = await call('extract', { text });
+          if (json.application === 'unsupported') {
+            setError(json.error || '当前环境不支持直接调模型');
+            return;
+          }
+          const list = Array.isArray(json.concepts) ? json.concepts : [];
+          setCandidates(list);
+          if (list.length) setFlash('抽出 ' + list.length + ' 个候选概念，点一下加进去');
+          else setFlash('模型没给出概念，可以在「设置」里改提示词');
+        } catch (error) {
+          setError(error instanceof Error ? error.message : String(error));
+        } finally {
+          setExtractBusy(false);
+        }
+      };
 
       const conceptCount = useMemo(() => {
         const map = {};
@@ -544,6 +616,22 @@ function Panel() {
               }),
             ),
             conceptChips.length > 0 ? h('div', { className: 'psyn-row', style: { marginBottom: 8 } }, conceptChips) : null,
+            candidates.length > 0
+              ? h(
+                  'div',
+                  { className: 'psyn-row', style: { marginBottom: 10, alignItems: 'center' } },
+                  h('span', { className: 'psyn-hint' }, '模型给的候选：'),
+                  candidates.map((c, i) =>
+                    h(
+                      'button',
+                      { key: i, className: 'psyn-chip', title: c.why || '', onClick: () => addConceptName(c.name) },
+                      '+ ' + c.name,
+                    ),
+                  ),
+                  h('button', { className: 'psyn-b', style: { padding: '3px 8px' }, onClick: () => setCandidates([]) }, '清掉'),
+                )
+              : null,
+
             h(
               'div',
               { className: 'psyn-row' },
@@ -574,6 +662,17 @@ function Panel() {
                 },
                 '复制提取提示词',
               ),
+              h(
+                'button',
+                {
+                  className: 'psyn-b',
+                  disabled: extractBusy || !String(draft.text || '').trim(),
+                  title: '直接调宿主 ctx.llm 抽概念（提示词可以在「设置」里改）',
+                  onClick: doExtract,
+                },
+                extractBusy ? '提问中…' : 'AI 提概念',
+              ),
+
               h('span', { className: 'psyn-hint' }, `本书已有 ${db.fragments.filter((f) => f.bookId === draft.bookId).length} 段`),
             ),
           ),
@@ -1122,8 +1221,72 @@ function Panel() {
 
       /* ---------------------------------------------------------- 框架 */
 
+      function renderSettings() {
+        const file = state.root ? state.root + '/插件设置.json' : '插件设置.json';
+        return h(
+          'div',
+          { className: 'psyn-card' },
+          h('h4', null, '「AI 提概念」的提示词与模型'),
+          h(
+            'div',
+            { className: 'psyn-hint', style: { marginBottom: 8, lineHeight: 1.7 } },
+            '面板里的「AI 提概念」调用宿主提供的 ctx.llm（你自己 profile 里配的那个模型），不会额外请求别处。',
+            h('br'),
+            '可用变量：{{CONCEPTS}} 是现有概念清单，{{TEXT}} 是这次贴的原文。',
+            h('br'),
+            '提示词要求模型只输出 JSON（concepts 数组），返回的 name 会变成候选 chip，点一下才写进片段。',
+          ),
+          h('div', { className: 'psyn-hint', style: { marginBottom: 4 } }, '提示词'),
+          h('textarea', {
+            className: 'psyn-in',
+            style: { minHeight: 280, fontFamily: 'ui-monospace, Consolas, monospace', lineHeight: 1.6 },
+            value: promptDraft,
+            onChange: (e) => setPromptDraft(e.target.value),
+          }),
+          h(
+            'div',
+            { className: 'psyn-row', style: { marginTop: 10 } },
+            h('span', { className: 'psyn-hint', style: { minWidth: 74 } }, 'provider'),
+            h('input', {
+              className: 'psyn-in',
+              style: { flex: 1 },
+              placeholder: '留空 = 用 profile 的默认 route（一般是 deepseek-official）',
+              value: providerDraft,
+              onChange: (e) => setProviderDraft(e.target.value),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'psyn-row', style: { marginTop: 8 } },
+            h('span', { className: 'psyn-hint', style: { minWidth: 74 } }, 'model'),
+            h('input', {
+              className: 'psyn-in',
+              style: { flex: 1 },
+              placeholder: '留空 = 用该 provider 的默认模型',
+              value: modelDraft,
+              onChange: (e) => setModelDraft(e.target.value),
+            }),
+            h('span', { className: 'psyn-hint', style: { minWidth: 60 } }, 'maxTokens'),
+            h('input', {
+              className: 'psyn-in',
+              style: { width: 90 },
+              value: maxTokensDraft,
+              onChange: (e) => setMaxTokensDraft(e.target.value),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'psyn-row', style: { marginTop: 12 } },
+            h('button', { className: 'psyn-b psyn-primary', disabled: busy, onClick: () => saveSettings() }, '保存设置'),
+            h('button', { className: 'psyn-b', onClick: () => saveSettings({ extractPrompt: '' }) }, '恢复默认提示词'),
+            h('span', { className: 'psyn-hint' }, '设置文件：' + file),
+          ),
+        );
+      }
+
       const counts = {
         map: db.books.length ? 1 : 0,
+        settings: 0,
         concept: db.concepts.length,
         fragment: db.fragments.length,
         book: db.books.length,
@@ -1135,6 +1298,7 @@ function Panel() {
         ['fragment', '原文片段'],
         ['book', '书籍'],
         ['topic', '主题'],
+        ['settings', '设置'],
       ];
 
       const body = state.loading
@@ -1147,7 +1311,9 @@ function Panel() {
               ? renderConcepts()
               : view === 'book'
                 ? renderBooks()
-                : renderTopics();
+                : view === 'settings'
+                  ? renderSettings()
+                  : renderTopics();
 
       return h(
         'div',

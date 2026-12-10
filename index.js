@@ -464,7 +464,7 @@ function readBody(req) {
 
 function payloadFor(cwd) {
   const { db, exists, file } = readDb(cwd);
-  return { ok: true, root: notesRoot(cwd), file, exists, db, pid: process.pid };
+  return { ok: true, root: notesRoot(cwd), file, exists, db, settings: readSettings(cwd), pid: process.pid };
 }
 
 function handleData(req, res) {
@@ -473,6 +473,162 @@ function handleData(req, res) {
   } catch (error) {
     sendJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/* ---------------------------------------------------------------- 提概念（ctx.llm） */
+
+let hostCtx = null;
+
+const settingsFile = (cwd) => path.join(notesRoot(cwd), '插件设置.json');
+
+const DEFAULT_EXTRACT_PROMPT = [
+  '你是读书笔记的概念抽取助手。下面是书里的一整段完整观点。',
+  '请抽出这段话真正在讲的“核心概念”，用来建立「原文片段 ↔ 核心概念」的索引。',
+  '',
+  '规则：',
+  '1. 只抽原文里确实出现的概念，每段 2-6 个；不要“心理学”“研究”“人们”这种泛词。',
+  '2. 用书中通行的中文术语，尽量短（2-8 字）；有通行英文名就放进 aliases。',
+  '3. 优先复用“已有概念”里的写法；意思相同就沿用已有名字，不要造近义新词。',
+  '4. 原文只是在举例或铺垫时，抽最贴近的 1-2 个即可。',
+  '5. 只输出 JSON，不要解释，不要 Markdown 代码块。',
+  '',
+  '输出格式：',
+  '{"concepts":[{"name":"认知失调","aliases":["cognitive dissonance"],"why":"这句话里它指什么"}]}',
+  '',
+  '已有概念：{{CONCEPTS}}',
+  '',
+  '原文：',
+  '{{TEXT}}',
+].join('\n');
+
+const DEFAULT_SETTINGS = { extractPrompt: DEFAULT_EXTRACT_PROMPT, provider: '', model: '', maxTokens: 600 };
+
+function readSettings(cwd) {
+  let raw = null;
+  try {
+    raw = JSON.parse(fs.readFileSync(settingsFile(cwd), 'utf8'));
+  } catch {
+    raw = null;
+  }
+  const merged = { ...DEFAULT_SETTINGS };
+  if (raw && typeof raw === 'object') {
+    if (typeof raw.extractPrompt === 'string' && raw.extractPrompt.trim()) merged.extractPrompt = raw.extractPrompt;
+    if (typeof raw.provider === 'string') merged.provider = raw.provider.trim();
+    if (typeof raw.model === 'string') merged.model = raw.model.trim();
+    if (Number.isFinite(Number(raw.maxTokens)) && Number(raw.maxTokens) > 0) {
+      merged.maxTokens = Math.min(4000, Math.round(Number(raw.maxTokens)));
+    }
+  }
+  return merged;
+}
+
+function writeSettings(cwd, patch) {
+  const next = readSettings(cwd);
+  if (patch && typeof patch === 'object') {
+    if (typeof patch.extractPrompt === 'string') next.extractPrompt = patch.extractPrompt;
+    if (typeof patch.provider === 'string') next.provider = patch.provider.trim();
+    if (typeof patch.model === 'string') next.model = patch.model.trim();
+    if (patch.maxTokens !== undefined && Number.isFinite(Number(patch.maxTokens))) {
+      const n = Math.round(Number(patch.maxTokens));
+      if (n > 0) next.maxTokens = Math.min(4000, n);
+    }
+  }
+  fs.mkdirSync(notesRoot(cwd), { recursive: true });
+  const file = settingsFile(cwd);
+  const tmp = file + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, file);
+  return next;
+}
+
+function pickFirstId(value) {
+  const list = Array.isArray(value) ? value : value && Array.isArray(value.items) ? value.items : [];
+  const first = list[0];
+  if (!first) return '';
+  if (typeof first === 'string') return first;
+  return String(first.id ?? first.model ?? first.provider ?? first.name ?? '');
+}
+
+/** 调宿主 llm 服务抽概念。ctx.llm 是进入提供方适配器的唯一受支持入口，不直接发 HTTP。 */
+async function runExtract(text) {
+  const cwd = fallbackCwd();
+  const settings = readSettings(cwd);
+  const llm =
+    (hostCtx && hostCtx.llm) ||
+    (hostCtx && typeof hostCtx.get === "function" ? hostCtx.get("llm") : null) ||
+    null;
+  if (!llm || typeof llm.stream !== 'function') {
+    return { ok: false, application: 'unsupported', error: '当前环境没有提供 llm 服务（ctx.llm），没法直接调模型；可以先用「复制提取提示词」' };
+  }
+  const body = String(text || '').trim();
+  if (body.length < 8) return { ok: false, error: '原文太短了，至少贴一句完整的话' };
+
+  const known = readDb(cwd).db.concepts.map((c) => c.name).filter(Boolean).join('、') || '（还没有）';
+  const prompt = String(settings.extractPrompt || DEFAULT_EXTRACT_PROMPT)
+    .split('{{CONCEPTS}}').join(known)
+    .split('{{TEXT}}').join(body);
+
+  let provider = settings.provider;
+  let model = settings.model;
+  try {
+    if (!provider && typeof llm.listProviders === 'function') provider = pickFirstId(await llm.listProviders());
+    if (!model && typeof llm.listModels === 'function') model = pickFirstId(await llm.listModels(provider ? { provider } : undefined));
+  } catch {
+    // 拿不到清单就让适配器走默认 route
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  let out = '';
+  let failure = '';
+  try {
+    let stream = llm.stream({
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+      maxTokens: settings.maxTokens,
+      signal: controller.signal,
+    });
+    // 有的适配器把 stream() 做成 async 函数（返回 Promise），两种都接住。
+    if (stream && typeof stream.then === 'function') stream = await stream;
+    for await (const chunk of stream) {
+      if (!chunk) continue;
+      if (typeof chunk.text === 'string' && chunk.text) out += chunk.text;
+      else if (chunk.delta && typeof chunk.delta.text === 'string') out += chunk.delta.text;
+      if (chunk.type === 'finish' && chunk.kind && chunk.kind !== 'stop' && chunk.kind !== 'end') {
+        failure = String(chunk.error?.message ?? chunk.error?.code ?? chunk.kind);
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: /abort/i.test(message) ? '等模型返回超时（60 秒）' : '调用模型失败：' + message };
+  } finally {
+    clearTimeout(timer);
+  }
+  if (failure) return { ok: false, error: '模型没有正常结束：' + failure };
+
+  const cleaned = out.trim().replace(/^\s*```(?:json)?/i, '').replace(/```\s*$/, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) return { ok: false, error: '模型没按要求返回 JSON', raw: out.slice(0, 400) };
+  let parsed = null;
+  try {
+    parsed = JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return { ok: false, error: '模型返回的 JSON 解析不了', raw: out.slice(0, 400) };
+  }
+  const rows = Array.isArray(parsed?.concepts) ? parsed.concepts : [];
+  const seen = new Set();
+  const concepts = [];
+  for (const row of rows) {
+    const name = String((row && (row.name ?? row.concept ?? row.term)) || '').trim();
+    if (!name || name.length > 24 || seen.has(name)) continue;
+    seen.add(name);
+    const aliases = Array.isArray(row?.aliases) ? row.aliases.map((x) => String(x).trim()).filter(Boolean).slice(0, 4) : [];
+    concepts.push({ name, aliases, why: String(row?.why ?? '').trim().slice(0, 120) });
+    if (concepts.length >= 8) break;
+  }
+  return { ok: true, concepts, provider, model, chars: out.length };
 }
 
 const OPS = {
@@ -511,6 +667,14 @@ async function handleApi(req, res) {
     const op = String(body?.op ?? '');
     if (op === 'update') {
       sendJson(res, 200, await runUpdate());
+      return;
+    }
+    if (op === 'extract') {
+      sendJson(res, 200, await runExtract(body?.text));
+      return;
+    }
+    if (op === 'settings') {
+      sendJson(res, 200, { ok: true, settings: writeSettings(fallbackCwd(), body?.settings) });
       return;
     }
     const handler = OPS[op];
@@ -613,6 +777,7 @@ export const inject = ['webServer'];
 
 export function apply(ctx) {
   bootMark('apply-enter');
+  hostCtx = ctx;
   ctx.inject(['webServer'], (child) => {
     child.effect(() => {
       const disposeData = child.webServer.register({ kind: 'exact', path: DATA_ROUTE, handler: handleData });
