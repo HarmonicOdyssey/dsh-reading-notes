@@ -44,6 +44,7 @@ const fakeLlm = {
 
 function fakeCtx() {
   const child = {
+    llm: fakeLlm,
     webServer: {
       register({ path: p, handler }) {
         routes.set(p, handler);
@@ -127,6 +128,8 @@ async function post(payload, headers = HEADERS) {
 const mod = await import(pathToFileURL(path.join(PKG, 'index.js')).href);
 assert.equal(mod.name, 'dsh-reading-notes');
 assert.ok(Array.isArray(mod.inject) && mod.inject.includes('webServer'), 'inject 里应有 webServer');
+// llm 不能是必需依赖：模型服务缺席时面板仍然要出现（llm 在 apply 里动态捕获）。
+assert.ok(!mod.inject.includes('llm'), 'inject 不能包含 llm');
 
 mod.apply(fakeCtx());
 assert.ok(routes.has('/dsh-reading-notes/state.json'), '没注册数据路由');

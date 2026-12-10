@@ -478,6 +478,8 @@ function handleData(req, res) {
 /* ---------------------------------------------------------------- 提概念（ctx.llm） */
 
 let hostCtx = null;
+/** ctx.inject(['llm']) 拿到后缓存下来的模型服务；拿不到就是 null。 */
+let capturedLlm = null;
 
 const settingsFile = (cwd) => path.join(notesRoot(cwd), '插件设置.json');
 
@@ -549,14 +551,36 @@ function pickFirstId(value) {
   return String(first.id ?? first.model ?? first.provider ?? first.name ?? '');
 }
 
+/**
+ * 取宿主 llm 服务。
+ *
+ * 直接写 `ctx.llm` 在没声明 inject 时会抛 `cannot get property "llm" without inject`，
+ * 所以先用 `ctx.get('llm')`（Cordis 的免 inject 读取），再兜底试属性访问。
+ */
+function getLlmService() {
+  if (capturedLlm) return capturedLlm;
+  if (!hostCtx) return null;
+  try {
+    if (typeof hostCtx.get === 'function') {
+      const viaGet = hostCtx.get('llm');
+      if (viaGet) return viaGet;
+    }
+  } catch {
+    // 服务还没就绪
+  }
+  try {
+    return hostCtx.llm ?? null;
+  } catch {
+    // 未注入时属性访问会抛错
+    return null;
+  }
+}
+
 /** 调宿主 llm 服务抽概念。ctx.llm 是进入提供方适配器的唯一受支持入口，不直接发 HTTP。 */
 async function runExtract(text) {
   const cwd = fallbackCwd();
   const settings = readSettings(cwd);
-  const llm =
-    (hostCtx && hostCtx.llm) ||
-    (hostCtx && typeof hostCtx.get === "function" ? hostCtx.get("llm") : null) ||
-    null;
+  const llm = getLlmService();
   if (!llm || typeof llm.stream !== 'function') {
     return { ok: false, application: 'unsupported', error: '当前环境没有提供 llm 服务（ctx.llm），没法直接调模型；可以先用「复制提取提示词」' };
   }
@@ -773,6 +797,9 @@ function fallbackCwd() {
 /* ------------------------------------------------------------------ 装配 */
 
 export const name = 'dsh-reading-notes';
+// 只把 webServer 列为必需依赖：面板绝不能因为模型服务没就绪而整个不出现。
+// llm 在 apply() 里用 ctx.inject(['llm'], ...) 动态捕获，拿到就缓存，拿不到就让
+// 「AI 提概念」给出可操作的提示。
 export const inject = ['webServer'];
 
 export function apply(ctx) {
@@ -814,6 +841,20 @@ export function apply(ctx) {
       });
     } catch {
       pluginManager = null;
+    }
+    // 刻意不把 llm 列进 export const inject：那样模型服务一缺席整块面板就不出现。
+    // 这里动态等它就绪，拿到就缓存。
+    try {
+      ctx.inject(['llm'], (host) => {
+        capturedLlm = host.llm ?? (typeof host.get === 'function' ? host.get('llm') : null) ?? null;
+        if (typeof host.effect === 'function') {
+          host.effect(() => () => {
+            capturedLlm = null;
+          });
+        }
+      });
+    } catch {
+      capturedLlm = null;
     }
   }
   bootMark('apply-done');
